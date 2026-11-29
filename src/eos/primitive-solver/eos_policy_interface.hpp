@@ -21,6 +21,12 @@ class EOSPolicyInterface {
   EOSPolicyInterface() = default;
   ~EOSPolicyInterface() = default;
 
+  /// Number of trailing species slots that are NOT mass fractions. A policy with
+  /// SupportsMassFractions keeps its mass fractions in Y[0 .. n_species-1-n_extra_scalars]
+  /// (the block constrained by sum(X) = 1) and anything else behind them. The
+  /// transition EOS carries one such scalar, the electron fraction of the table half.
+  static constexpr int n_extra_scalars = 0;
+
   /// Number of particle species
   int n_species;
   /// Baryon mass

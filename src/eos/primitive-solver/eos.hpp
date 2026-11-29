@@ -138,6 +138,8 @@ class EOS : public EOSPolicy, public ErrorPolicy {
     std::is_base_of_v<SupportsDensityFromPressure, EOSPolicy>;
   static constexpr bool supports_composition_derivative =
     std::is_base_of_v<SupportsCompositionDerivative, EOSPolicy>;
+  static constexpr bool supports_transition =
+    std::is_base_of_v<SupportsTransition, EOSPolicy>;
 
 
  public:
@@ -169,6 +171,28 @@ class EOS : public EOSPolicy, public ErrorPolicy {
   KOKKOS_INLINE_FUNCTION Real GetTemperatureFromE(Real n, Real e, Real *Y) const {
     return TemperatureFromE(n, e*code_units.PressureConversion(eos_units), Y) *
            eos_units.TemperatureConversion(code_units);
+  }
+
+  //! \fn Real GetTemperatureFromE(Real n, Real e, Real *Y, int *guess_it)
+  //  \brief As above, but warm-starting the table-inversion bracket with the
+  //         index a previous call left in *guess_it. Only the transition EOS
+  //         consumes it; every other policy ignores the hint, so the caller
+  //         needs no knowledge of the policy.
+  //
+  //  \param[in]     n         The number density
+  //  \param[in]     e         The energy density
+  //  \param[in]     Y         Particle fractions, of size n_species
+  //  \param[in,out] guess_it  Table index hint; pass a caller-local int
+  //                           initialized to -1 and reuse it across iterations.
+  KOKKOS_INLINE_FUNCTION Real GetTemperatureFromE(Real n, Real e, Real *Y,
+                                                  int *guess_it) const {
+    if constexpr (supports_transition) {
+      return TemperatureFromE(n, e*code_units.PressureConversion(eos_units), Y,
+                              guess_it) *
+             eos_units.TemperatureConversion(code_units);
+    } else {
+      return GetTemperatureFromE(n, e, Y);
+    }
   }
 
   //! \fn Real GetTemperatureFromSpecificInternalEnergy(Real n, Real eps, Real *Y)
@@ -529,10 +553,43 @@ class EOS : public EOSPolicy, public ErrorPolicy {
     return;
   }
 
+  //! \fn Real GetTransitionWeight(Real n, Real T)
+  //  \brief NSE weight of the cell: 1 where the tabulated (NSE) half of a transition
+  //         EOS applies alone, 0 where its out-of-NSE (Helmholtz + network species)
+  //         half applies alone, in between in the blend. Identically 0 for a policy
+  //         whose Y[] are mass fractions with no table half (EOSHelmholtz), identically
+  //         1 for every other policy, so callers can gate NSE-only or network-only
+  //         physics without knowing the policy.
+  //
+  //  \param[in] n  The number density
+  //  \param[in] T  The temperature
+  KOKKOS_INLINE_FUNCTION Real GetTransitionWeight(Real n, Real T) const {
+    if constexpr (supports_transition) {
+      return EOSPolicy::GetTransitionFactor(
+          n, T*code_units.TemperatureConversion(eos_units));
+    } else if constexpr (mass_fractions) {
+      return 0.0;
+    } else {
+      return 1.0;
+    }
+  }
+
   //! \fn int GetNSpecies() const
   //  \brief Get the number of particle species in this EOS.
   KOKKOS_INLINE_FUNCTION int GetNSpecies() const {
     return n_species;
+  }
+
+  //! \fn int GetNMassFractions() const
+  //  \brief How many of the species, counted from Y[0], are mass fractions constrained
+  //         by sum(X) = 1 (0 if the policy has none). The remaining
+  //         n_species - GetNMassFractions() slots behind them are free scalars.
+  KOKKOS_INLINE_FUNCTION int GetNMassFractions() const {
+    if constexpr (mass_fractions) {
+      return n_species - EOSPolicy::n_extra_scalars;
+    } else {
+      return 0;
+    }
   }
 
   //! \fn Real GetBaryonMass() const
@@ -748,17 +805,19 @@ class EOS : public EOSPolicy, public ErrorPolicy {
   //! \brief Normalize mass fractions to sum 1 (no-op unless SupportsMassFractions).
   //  Applied to the flux states only, so the species fluxes sum to the mass flux and
   //  sum(X) = 1 is carried by the update; cell states are never rescaled. A zero sum
-  //  becomes pure species 0.
+  //  becomes pure species 0. Acts on the mass-fraction block only: trailing scalars
+  //  (the Ye of the transition EOS) are left alone.
   KOKKOS_INLINE_FUNCTION void NormalizeMassFractions(Real *Y) const {
     if constexpr (mass_fractions) {
+      const int nmf = n_species - EOSPolicy::n_extra_scalars;
       Real sum = 0.0;
-      for (int s = 0; s < n_species; s++) { sum += Y[s]; }
+      for (int s = 0; s < nmf; s++) { sum += Y[s]; }
       if (sum > 0.0) {
         const Real inv = 1.0/sum;
-        for (int s = 0; s < n_species; s++) { Y[s] *= inv; }
+        for (int s = 0; s < nmf; s++) { Y[s] *= inv; }
       } else {
         Y[0] = 1.0;
-        for (int s = 1; s < n_species; s++) { Y[s] = 0.0; }
+        for (int s = 1; s < nmf; s++) { Y[s] = 0.0; }
       }
     }
   }

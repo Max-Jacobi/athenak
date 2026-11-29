@@ -14,12 +14,17 @@
 
 #include "athena.hpp"
 
-#define MAX_SPECIES 3
+// NSPECIES network mass fractions (nuclear/network/network.hpp) plus the Ye scalar of
+// the transition EOS; checked against NSPECIES in eos/primitive_solver_hyd.hpp.
+#define MAX_SPECIES 4
 #define NHYDRO ((5) + (MAX_SPECIES))
 
 //! The composition vector Y[] handed to the Helmholtz EOS holds the mass fractions of
 //! the species set by EOSHelmholtz::SetSpecies (<mhd> A, Z, dm); Ye, the mean ion mass
 //! and the rest mass per baryon are derived from them. At most MAX_SPECIES of them.
+//! The transition EOS uses the same species block followed by ONE more scalar, the
+//! electron fraction seen by its CompOSE half:
+//!   Y[0 .. NSPECIES-1] = X_i (network mass fractions),  Y[NSPECIES] = Ye.
 
 enum ConsIndex {CDN=0, CSX=1, CSY=2, CSZ=3, CTA=4, CYD=5, NCONS=(NHYDRO)};
 // FIXME: Make sure that the position of IYF makes sense.
@@ -46,5 +51,8 @@ class SupportsDensityFromPressure{};
 // and the c2p), keeping the species and energy fluxes built from one composition.
 class SupportsMassFractions{};
 class SupportsChemicalPotentials{};
+// Marks an EOS that blends an NSE table with an out-of-NSE half, so that
+// consumers can ask whether a cell is in NSE (see EOS::GetTransitionWeight).
+class SupportsTransition{};
 
 #endif  // EOS_PRIMITIVE_SOLVER_PS_TYPES_HPP_

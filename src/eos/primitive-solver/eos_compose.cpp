@@ -42,6 +42,16 @@ void EOSCompOSE<LogPolicy>::ReadTableFromFile(std::string fname) {
     auto& table_scalars = table.GetScalars();
     mb = table_scalars.at("mn");
 
+    // Physical nucleon masses, kept separately from mb: mb is overwritten with
+    // the rho <-> n_b convention by the transition EOS, while these stay the values
+    // the table's energies and chemical potentials were built with.
+    {
+      auto it_mn = table_scalars.find("mn");
+      auto it_mp = table_scalars.find("mp");
+      if (it_mn != table_scalars.end()) { m_table_mn = it_mn->second; }
+      if (it_mp != table_scalars.end()) { m_table_mp = it_mp->second; }
+    }
+
     // Get table dimensions
     auto& point_info = table.GetPointInfo();
     m_nn = point_info[0].second;
@@ -179,6 +189,58 @@ void EOSCompOSE<LogPolicy>::ReadTableFromFile(std::string fname) {
           for (size_t it=0; it<m_nt; ++it) {
             size_t iflat = it + m_nt*(iy + m_ny*in);
             host_table(ECCS,in,iy,it) = sqrt(table_cs2[iflat]);
+          }
+        }
+      }
+    }
+
+    // Composition channels: needed only by the transition EOS. A plain compose run does
+    // not use them, so a table lacking them loads with m_has_composition = false;
+    // EOSTransition::InitializeTables is what rejects such a table.
+    {
+      auto clamp01 = [](Real x) { return fmax(0.0, fmin(x, 1.0)); };
+      const char *comp_fields[6] = {"Y[n]", "Y[p]", "Y[He4]", "A[N]", "Z[N]", "Y[N]"};
+      m_has_composition = true;
+      for (int l = 0; l < 6; ++l) {
+        if (!table.HasField(comp_fields[l])) { m_has_composition = false; }
+      }
+      // fill(channel, field, f): channel = f(field value), or f(0) without the table
+      auto fill = [&](int v, const char *field, auto f) {
+        Real *d = m_has_composition ? table[field] : nullptr;
+        for (size_t in=0; in<m_nn; ++in) {
+          for (size_t iy=0; iy<m_ny; ++iy) {
+            for (size_t it=0; it<m_nt; ++it) {
+              size_t iflat = it + m_nt*(iy + m_ny*in);
+              host_table(v,in,iy,it) = f(d ? d[iflat] : 0.0, in, iy, it);
+            }
+          }
+        }
+      };
+      fill(ECYN, "Y[n]", [&](Real x, size_t, size_t, size_t) { return clamp01(x); });
+      fill(ECYP, "Y[p]", [&](Real x, size_t, size_t, size_t) { return clamp01(x); });
+      fill(ECXA, "Y[He4]", [&](Real x, size_t, size_t, size_t) {
+        return clamp01(4.0*x);
+      });
+      fill(ECAN, "A[N]", [&](Real x, size_t, size_t, size_t) { return fmax(1.0, x); });
+      fill(ECZN, "Z[N]", [&](Real x, size_t, size_t, size_t) { return x; });
+      // X_h = A_N * Y_N
+      fill(ECXH, "Y[N]", [&](Real x, size_t in, size_t iy, size_t it) {
+        return clamp01(host_table(ECAN,in,iy,it)*x);
+      });
+      if (m_has_composition) {
+        // optional light nuclei are counted with the alphas
+        const char* light[3] = {"Y[H2]", "Y[H3]", "Y[He3]"};
+        const Real amass[3] = {2.0, 3.0, 3.0};
+        for (int l = 0; l < 3; ++l) {
+          if (!table.HasField(light[l])) { continue; }
+          Real * dl = table[light[l]];
+          for (size_t in=0; in<m_nn; ++in) {
+            for (size_t iy=0; iy<m_ny; ++iy) {
+              for (size_t it=0; it<m_nt; ++it) {
+                size_t iflat = it + m_nt*(iy + m_ny*in);
+                host_table(ECXA,in,iy,it) += clamp01(dl[iflat]*amass[l]);
+              }
+            }
           }
         }
       }

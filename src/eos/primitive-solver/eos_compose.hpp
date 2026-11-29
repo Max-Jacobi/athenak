@@ -28,9 +28,13 @@
 
 namespace Primitive {
 
+template<typename LogPolicy> class EOSTransition;
+
 template<typename LogPolicy>
 class EOSCompOSE : public EOSPolicyInterface, public LogPolicy, public SupportsEntropy,
                    public SupportsChemicalPotentials {
+  template<typename LP> friend class EOSTransition;
+
  private:
   using LogPolicy::log2_;
   using LogPolicy::exp2_;
@@ -44,7 +48,13 @@ class EOSCompOSE : public EOSPolicyInterface, public LogPolicy, public SupportsE
     ECMUL   = 4,  //! lepton chemical potential [MeV]
     ECLOGE  = 5,  //! log (total energy density / 1 MeV fm^-3)
     ECCS    = 6,  //! sound speed [c]
-    ECNVARS = 7
+    ECYN    = 7,  //! Y[n], neutron fraction
+    ECYP    = 8,  //! Y[p], proton fraction
+    ECXA    = 9,  //! X[He4] (+ optional light nuclei)
+    ECXH    = 10, //! X_h = A_N * Y[N], heavy-nucleus mass fraction
+    ECAN    = 11, //! A[N]
+    ECZN    = 12, //! Z[N]
+    ECNVARS = 13
   };
 
  protected:
@@ -57,6 +67,9 @@ class EOSCompOSE : public EOSPolicyInterface, public LogPolicy, public SupportsE
     n_species = 1;
     eos_units = MakeNuclear();
     m_initialized = false;
+    m_has_composition = false;
+    m_table_mn = std::numeric_limits<Real>::quiet_NaN();
+    m_table_mp = std::numeric_limits<Real>::quiet_NaN();
 
     // These will be set properly when the table is read
     m_id_log_nb = std::numeric_limits<Real>::quiet_NaN();
@@ -109,6 +122,31 @@ class EOSCompOSE : public EOSPolicyInterface, public LogPolicy, public SupportsE
     }
     Real log_p = log2_(p);
     return temperature_from_var(ECLOGP, log_p, n, Y[0]);
+  }
+
+  /// Temperature from specific internal energy.
+  KOKKOS_INLINE_FUNCTION Real TemperatureFromEps(Real n, Real eps, Real *Y) const {
+    return TemperatureFromE(n, (1.0 + eps)*mb*n, Y);
+  }
+
+  /// Composition accessors read from the tabulated NSE composition channels.
+  KOKKOS_INLINE_FUNCTION Real FrYn(Real n, Real T, Real *Y) const {
+    return eval_at_nty(ECYN, n, T, Y[0]);
+  }
+  KOKKOS_INLINE_FUNCTION Real FrYp(Real n, Real T, Real *Y) const {
+    return eval_at_nty(ECYP, n, T, Y[0]);
+  }
+  KOKKOS_INLINE_FUNCTION Real FrXa(Real n, Real T, Real *Y) const {
+    return eval_at_nty(ECXA, n, T, Y[0]);
+  }
+  KOKKOS_INLINE_FUNCTION Real FrXh(Real n, Real T, Real *Y) const {
+    return eval_at_nty(ECXH, n, T, Y[0]);
+  }
+  KOKKOS_INLINE_FUNCTION Real AN(Real n, Real T, Real *Y) const {
+    return eval_at_nty(ECAN, n, T, Y[0]);
+  }
+  KOKKOS_INLINE_FUNCTION Real ZN(Real n, Real T, Real *Y) const {
+    return eval_at_nty(ECZN, n, T, Y[0]);
   }
 
   /// Calculate the energy density using.
@@ -279,6 +317,18 @@ class EOSCompOSE : public EOSPolicyInterface, public LogPolicy, public SupportsE
  public:
   /// Reads the table file.
   void ReadTableFromFile(std::string fname);
+
+  /// Set the baryon mass. The table stores total energy and baryon number
+  /// density, so no rescaling of the table is required: only the zero of
+  /// eps = e/(mb n) - 1 moves.
+  KOKKOS_INLINE_FUNCTION void SetBaryonMass(Real new_mb) { mb = new_mb; }
+
+  /// Physical nucleon masses [MeV] as carried by the table's scalar block, or
+  /// NaN when the table does not supply them. N.B. these are *not* mb: mb is a
+  /// convention, whereas these are the masses the table's own energies
+  /// and chemical potentials were built with.
+  KOKKOS_INLINE_FUNCTION Real GetTableNeutronMass() const { return m_table_mn; }
+  KOKKOS_INLINE_FUNCTION Real GetTableProtonMass() const { return m_table_mp; }
 
   /// Get the raw number density
   KOKKOS_INLINE_FUNCTION DvceArray1D<Real> const GetRawLogNumberDensity() const {
@@ -743,6 +793,10 @@ class EOSCompOSE : public EOSPolicyInterface, public LogPolicy, public SupportsE
   size_t m_nn, m_nt, m_ny;
   // Minimum enthalpy per baryon
   Real m_min_h;
+  // Physical nucleon masses carried by the table [MeV], NaN if not supplied.
+  Real m_table_mn, m_table_mp;
+  // whether the composition channels needed by the transition EOS were all present
+  bool m_has_composition;
 
   // bool to protect against access of uninitialized table and prevent repeated reading
   // of table
