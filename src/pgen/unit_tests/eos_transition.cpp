@@ -53,8 +53,9 @@ bool DensityScan(ParameterInput *pin, Primitive::EOS<EOSPolicy, ErrorPolicy> eos
   const int np = pin->GetOrAddInteger("problem", "scan_n", 400);
   const Real T = pin->GetOrAddReal("problem", "scan_T", 0.3);
   // rho [g/cm^3] = rho_cgs * n [fm^-3]
+  const Primitive::UnitSystem nuc = Primitive::MakeNuclear();
   const Real rho_cgs = eos.GetBaryonMassMeV()*
-                       Primitive::MakeNuclear().MassDensityConversion(Primitive::MakeCGS());
+                       nuc.MassDensityConversion(Primitive::MakeCGS());
   const Real ln_lo = log(pin->GetOrAddReal("problem", "scan_rho_min", 1.0e7)/rho_cgs);
   const Real ln_hi = log(pin->GetOrAddReal("problem", "scan_rho_max", 1.0e10)/rho_cgs);
   Real Yin[MAX_SPECIES] = {0.0};
@@ -166,7 +167,8 @@ bool GridTest(ParameterInput *pin,
   const int nn = pin->GetOrAddInteger("problem", "nn", 100);
   const int nT = pin->GetOrAddInteger("problem", "nT", 100);
   const int nY = 6;
-  const Real MeV = Primitive::MakeNuclear().TemperatureConversion(eos.GetCodeUnitSystem());
+  const Real MeV =
+      Primitive::MakeNuclear().TemperatureConversion(eos.GetCodeUnitSystem());
   const Real lnmin = log(fmax(eos.GetMinimumDensity(),
                               pin->GetOrAddReal("problem", "nmin", 1.0e-13)));
   const Real lnmax = log(fmin(eos.GetMaximumDensity(),
@@ -191,7 +193,8 @@ bool GridTest(ParameterInput *pin,
   Real max_T_dev = 0.0, max_c2p_dev = 0.0, max_cons_dev = 0.0;
   Kokkos::parallel_reduce("ut_transition",
                           Kokkos::RangePolicy<>(DevExeSpace(), 0, nn*nT*nY),
-  KOKKOS_LAMBDA(const int &idx, bool &success, int &nstrip, int &nbranch, int &nnoroot, int &nc2p,
+  KOKKOS_LAMBDA(const int &idx, bool &success, int &nstrip, int &nbranch, int &nnoroot,
+                int &nc2p,
                 int &ntau, Real &T_dev, Real &c2p_dev, Real &cons_dev) {
     const int in = idx/(nT*nY);
     const int iT = (idx - in*nT*nY)/nY;
@@ -223,7 +226,7 @@ bool GridTest(ParameterInput *pin,
     const Real cs = eos.GetSoundSpeed(n, T, Y);
     if (!Kokkos::isfinite(P) || !Kokkos::isfinite(e) || !Kokkos::isfinite(cs) ||
         P <= 0.0 || e <= 0.0 || cs < 0.0 || cs > 1.0) {
-      Kokkos::printf("Non-physical state at n = %.6e T = %.6e iY = %d w = %.6e: " // NOLINT
+      Kokkos::printf("Non-physical at n = %.6e T = %.6e iY = %d w = %.6e: " // NOLINT
                      "P = %.6e e = %.6e cs = %.6e\n", n, T/MeV, iY, w, P, e, cs);
       success = false;
       return;

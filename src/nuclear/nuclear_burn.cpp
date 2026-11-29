@@ -93,8 +93,9 @@ HelmEOS HelmholtzHalf(
 //! \brief Called once by the constructor (Nuclear is built after DynGRMHD in
 //! MeshBlockPack::AddPhysics). Checks that the burn is supported: only DynGRMHD with the
 //! Helmholtz EOS (ResetFloor error policy) or the transition EOS (either error policy);
-//! stops the run at startup otherwise. Then sets the cgs -> code conversion factors from the code unit system of
-//! the DynGRMHD EOS (<mhd>/units), which is fixed for the whole run.
+//! stops the run at startup otherwise. Then sets the cgs -> code conversion factors from
+//! the code unit system of the DynGRMHD EOS (<mhd>/units), which is fixed for the whole
+//! run.
 
 void Nuclear::InitBurn() {
   Primitive::UnitSystem code;
