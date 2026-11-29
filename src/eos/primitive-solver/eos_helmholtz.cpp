@@ -110,10 +110,13 @@ void EOSHelmholtz::ReadTableFromFile(std::string fname) {
   m_nn = point_info[0].second;
   m_nt = point_info[1].second;
 
-  // The atomic mass unit used as the reference mass by the table generator.
+  // The table is a function of the electron number density n_e and of T. Its "eps" and
+  // "depsdt" fields are the electron energy per electron divided by the atomic mass unit
+  // of the table generator, the header scalar "mb". Multiplying by that same number
+  // below gives the energy per electron [MeV], whatever the reference mass mb of this
+  // EOS is (m_u, set in the constructor). The table's own mass unit goes nowhere else.
   auto& scalars = table.GetScalars();
   const Real mb_file = scalars.at("mb");
-  mb = mb_file;
 
   Kokkos::realloc(m_log_ne, m_nn);
   Kokkos::realloc(m_log_t,  m_nt);

@@ -23,12 +23,12 @@
 
 namespace nuclear {
 
-// Physical constants (cgs). `inline constexpr` (C++17 inline variables) gives
+// Speed of light (cgs, exact). `inline constexpr` (C++17 inline variables) gives
 // this header a single definition across every translation unit that
 // includes it, avoiding an ODR/multiple-definition link error.
-inline constexpr Real kB = units::Units::k_boltzmann_cgs;
-inline constexpr Real m_u = units::Units::atomic_mass_unit_cgs;
-inline constexpr Real hbar = units::Units::red_plank_constant_cgs;
+// No other constants here on purpose: units::Units carries CODATA 2010 values of k_B
+// and m_u that differ from the EOS's. The baryon mass is eos.GetBaryonMass(), other
+// conversions come from the EOS unit systems (eos/primitive-solver/unit_system.hpp).
 inline constexpr Real c_light = units::Units::speed_of_light_cgs;
 
 //! \struct Thermo
@@ -160,7 +160,7 @@ void composition(Thermo &state) {
 //! the given pair if needed), then runs the shared rho/T-based computation for
 //! whichever of p/e/s are present on the state type.
 //!
-//! Everything here is plain cgs, T in K (matching kB/m_u/c_light above). `eos`
+//! Everything here is plain cgs, T in K (matching c_light above). `eos`
 //! must be a shallow copy of the DynGRMHD EOS (it shares the table) with
 //! SetCodeUnitSystem(Primitive::MakeCGS()) called on it, made once on the host
 //! and captured by value into whatever Kokkos kernel calls burn() per cell:
@@ -179,7 +179,7 @@ void burn(eos_input_t input, Thermo &state,
           const Primitive::EOS<Primitive::EOSHelmholtz, Primitive::ResetFloor> &eos) {
   composition(state);
 
-  // Baryon mass [g]: a fixed convention read from the table (it sets the
+  // Baryon mass [g]: the atomic mass unit m_u, a fixed convention (it sets the
   // rest-mass/eps split, so it must not be changed), which also carries the
   // fm^-3 -> cm^-3 factor.
   const Real mb = eos.GetBaryonMass();

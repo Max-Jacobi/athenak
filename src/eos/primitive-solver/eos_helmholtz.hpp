@@ -65,7 +65,8 @@ class EOSHelmholtz : public EOSPolicyInterface, public SupportsEntropy,
   /// Set the baryon mass.
   ///
   /// N.B. mb is a convention, not a physical mass: the reference mass per
-  /// baryon that defines rho = mb*n and the rest-mass/eps split.
+  /// baryon that defines rho = mb*n and the rest-mass/eps split. The default is m_u,
+  /// which makes eps = eps_thermal + sum_i X_i dm_i/(A_i m_u).
   KOKKOS_INLINE_FUNCTION void SetBaryonMass(Real new_mb) { mb = new_mb; }
 
   /// Enable/disable the ion Coulomb (OCP) correction to P, eps and s.
@@ -81,6 +82,8 @@ class EOSHelmholtz : public EOSPolicyInterface, public SupportsEntropy,
       m_t("helm T", 1),
       m_table("helm table", 1, 1, 1) {
     eos_units = MakeNuclear();
+    // One reference mass: rho = m_u n and the mass excesses are relative to m_u.
+    mb = m_u;
     m_initialized = false;
     m_id_log_ne = std::numeric_limits<Real>::quiet_NaN();
     m_id_log_t  = std::numeric_limits<Real>::quiet_NaN();
@@ -785,12 +788,15 @@ class EOSHelmholtz : public EOSPolicyInterface, public SupportsEntropy,
   DvceArray3D<Real> m_table;   // (ECNVARS, m_nn, m_nt)
 
  public:
-  static constexpr Real hbarc = 197.3269804;  // MeV fm
+  // CODATA 2018 for what unit_system.hpp (CODATA 2014) does not define. e^2 and the
+  // radiation constant are derived from them.
+  static constexpr Real hbarc = 197.3269804;        // MeV fm
+  static constexpr Real alpha_fs = 7.2973525693e-3;  // fine-structure constant
   static constexpr Real asol = M_PI*M_PI/(15.0*hbarc*hbarc*hbarc);  // (MeV fm)^-3
   static constexpr Real sac_const = hbarc*hbarc*2.0*M_PI;           // (MeV fm)^2
-  static constexpr Real me = 0.5109989461;   // MeV
-  static constexpr Real esqu = 1.4399764;    // e^2 [MeV fm]
-  static constexpr Real m_u = 931.49410242;  // atomic mass unit [MeV], CODATA 2018
+  static constexpr Real me = 0.51099895000;         // MeV
+  static constexpr Real esqu = alpha_fs*hbarc;      // e^2 [MeV fm]
+  static constexpr Real m_u = 931.49410242;         // atomic mass unit [MeV]
 };
 
 }  // namespace Primitive
