@@ -1,0 +1,91 @@
+# AthenaK input file: unit test of the transition EOS (Helmholtz with the network species
+# joined to a CompOSE table), see src/pgen/unit_tests/eos_transition.cpp. Needs the
+# electron table and a CompOSE table in AthenaK format under tables/ relative to the
+# working directory (not in the repo).
+#
+# Scalars: nscalars = NSPECIES + 1, the network mass fractions first, Ye last.
+
+<comment>
+problem   = transition EOS (Helmholtz + CompOSE) unit test
+
+<job>
+basename  = ut_trans
+
+<mesh>
+nghost    = 3
+nx1       = 8
+x1min     = 0
+x1max     = 1.0
+ix1_bc    = outflow
+ox1_bc    = outflow
+
+nx2       = 1
+x2min     = 0.0
+x2max     = 1.0
+ix2_bc    = periodic
+ox2_bc    = periodic
+
+nx3       = 1
+x3min     = 0.0
+x3max     = 1.0
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<meshblock>
+nx1       = 8
+nx2       = 1
+nx3       = 1
+
+<time>
+evolution  = dynamic
+integrator = rk2
+cfl_number = 0.8
+nlim       = 0
+tlim       = 0
+ndiag      = 1
+
+<coord>
+general_rel = true
+minkowski   = true
+excise      = false
+m           = 0.0
+a           = 0.0
+
+<mhd>
+eos         = ideal           # compatibility placeholder
+dyn_eos     = transition      # Helmholtz (network species) joined to a CompOSE table
+dyn_error   = reset_floor_transition
+reconstruct = plm
+rsolver     = hlle
+gamma       = 1.6667          # unused with dyn_eos
+dfloor      = 1.0e-20
+tfloor      = 1.0e-6          # MeV
+table       = tables/SFHo.athtab             # CompOSE table (NSE half)
+helm_table  = tables/electron_table.athtab   # electron table of the Helmholtz half
+helm_coulomb = true
+nscalars    = 4               # He4, C12, O16 (A, Z, dm from nuclear/network), then Ye
+species_names = he4, c12, o16, ye   # output labels only
+s0_atmosphere = 1.0
+s1_atmosphere = 0.0
+s2_atmosphere = 0.0
+s3_atmosphere = 0.5
+# Blend. Default: the (n, T) strip of the source implementation (table above
+# T = 0.5 .. 0.6 MeV) plus the density ramp below helm_n_max. For the density-only
+# blend between 1e8 and 1e9 g/cm^3 (the setting of GR1D) use
+#   transition_density_only = true
+#   helm_n_max      = 6.0221407e-7   # fm^-3, 1e9 g/cm^3 / m_u
+#   helm_n_ramp_dec = 1.0            # ramp starts one decade below
+
+<adm>
+
+<problem>
+pgen_name = eos_transition
+nn = 100
+nT = 100
+# scan = true              # density scan at fixed T and scalars instead of the grid test
+# scan_T = 0.3             # MeV
+# scan_rho_min = 1.0e7     # g/cm^3
+# scan_rho_max = 1.0e10
+# scan_y0 = 0.0            # mass fractions, Ye defaults to that of the species
+# scan_y1 = 0.5
+# scan_y2 = 0.5

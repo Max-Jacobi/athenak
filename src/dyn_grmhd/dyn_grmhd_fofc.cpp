@@ -775,4 +775,12 @@ INSTANTIATE_FOFC(Primitive::EOSCompOSE<Primitive::NQTLogs>, Primitive::ResetFloo
 INSTANTIATE_FOFC(Primitive::EOSHelmholtz, Primitive::ResetFloor)
 INSTANTIATE_FOFC(Primitive::EOSHybrid<Primitive::NormalLogs>, Primitive::ResetFloor)
 INSTANTIATE_FOFC(Primitive::EOSHybrid<Primitive::NQTLogs>, Primitive::ResetFloor)
+INSTANTIATE_FOFC(Primitive::EOSTransition<Primitive::NormalLogs>,
+                 Primitive::ResetFloor)
+INSTANTIATE_FOFC(Primitive::EOSTransition<Primitive::NQTLogs>,
+                 Primitive::ResetFloor)
+INSTANTIATE_FOFC(Primitive::EOSTransition<Primitive::NormalLogs>,
+                 Primitive::ResetFloorTransition)
+INSTANTIATE_FOFC(Primitive::EOSTransition<Primitive::NQTLogs>,
+                 Primitive::ResetFloorTransition)
 } // namespace dyngr

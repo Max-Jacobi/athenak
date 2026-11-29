@@ -5,7 +5,20 @@
 //========================================================================================
 //! \file nuclear_burn.cpp
 //! \brief Nuclear::BurnStep: operator-split burn of the species mass fractions over one
-//! network substep, on DynGRMHD with the Helmholtz EOS.
+//! network substep, on DynGRMHD with the Helmholtz EOS or with the transition EOS
+//! (Helmholtz joined to a CompOSE table).
+//!
+//! TRANSITION EOS. The network describes the matter only where the Helmholtz half
+//! applies alone, i.e. where the transition weight w (EOS::GetTransitionWeight) is 0.
+//! There the burn runs exactly as with the plain Helmholtz EOS, on the Helmholtz half
+//! of the transition EOS. Cells with w = 1 (table alone, matter in NSE) are skipped.
+//! Cells inside the blend, 0 < w < 1, are skipped as well for now: there eps is a mix
+//! of the two halves, so a burn at fixed eps would need the blended d eps/dT and
+//! d eps/dX, and the table half does not respond to the species at all. The species of
+//! skipped cells are only advected (no NSE composition is written back, see the
+//! interface notes in eos_transition.hpp). The weight is taken at the state before
+//! the substep. A cell that burns at w = 0 and heats into the temperature ramp is
+//! picked up by the blended ConToPrim afterwards, at the same conserved energy.
 //!
 //! UNITS. The hydro state lives in code units: G = c = 1 with the mass unit set by
 //! <mhd>/units (geometric_solar: [M] = M_sun, lengths in G*M_sun/c^2, T in MeV). The
@@ -21,6 +34,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <type_traits>
 
 #include "athena.hpp"
 #include "mesh/mesh.hpp"
@@ -32,25 +46,70 @@
 
 namespace nuclear {
 
+namespace {
+using HelmEOS = Primitive::EOS<Primitive::EOSHelmholtz, Primitive::ResetFloor>;
+
+//! Calls f(pointer to the concrete DynGRMHDPS) if p is one of the DynGRMHD
+//! instantiations the burn supports. Returns false if it is none of them.
+template <class F>
+bool VisitBurnDynGR(dyngr::DynGRMHD *p, F &&f) {
+  using Primitive::EOSHelmholtz, Primitive::EOSTransition, Primitive::NormalLogs,
+        Primitive::NQTLogs, Primitive::ResetFloor, Primitive::ResetFloorTransition;
+  if (auto *q = dynamic_cast<dyngr::DynGRMHDPS<EOSHelmholtz, ResetFloor>*>(p)) {
+    f(q);
+  } else if (auto *q = dynamic_cast<dyngr::DynGRMHDPS<EOSTransition<NormalLogs>,
+                                                      ResetFloor>*>(p)) {
+    f(q);
+  } else if (auto *q = dynamic_cast<dyngr::DynGRMHDPS<EOSTransition<NQTLogs>,
+                                                      ResetFloor>*>(p)) {
+    f(q);
+  } else if (auto *q = dynamic_cast<dyngr::DynGRMHDPS<EOSTransition<NormalLogs>,
+                                                      ResetFloorTransition>*>(p)) {
+    f(q);
+  } else if (auto *q = dynamic_cast<dyngr::DynGRMHDPS<EOSTransition<NQTLogs>,
+                                                      ResetFloorTransition>*>(p)) {
+    f(q);
+  } else {
+    return false;
+  }
+  return true;
+}
+
+//! The EOS the network runs on: the Helmholtz EOS itself, or the Helmholtz half of a
+//! transition EOS wrapped as a Helmholtz EOS (shallow, shares the electron table; the
+//! error-policy floors of the wrapper are defaults, the burn uses none of them).
+HelmEOS HelmholtzHalf(const HelmEOS &eos) { return eos; }
+template <class LogPolicy, class ErrorPolicy>
+HelmEOS HelmholtzHalf(
+    const Primitive::EOS<Primitive::EOSTransition<LogPolicy>, ErrorPolicy> &eos) {
+  HelmEOS helm;
+  static_cast<Primitive::EOSHelmholtz&>(helm) = eos.GetHelmholtzEOS();
+  return helm;
+}
+}  // namespace
+
 //----------------------------------------------------------------------------------------
 //! \fn void Nuclear::InitBurn()
 //! \brief Called once by the constructor (Nuclear is built after DynGRMHD in
 //! MeshBlockPack::AddPhysics). Checks that the burn is supported: only DynGRMHD with the
-//! Helmholtz EOS (and the ResetFloor error policy) for now; stops the run at startup
-//! otherwise. Then sets the cgs -> code conversion factors from the code unit system of
+//! Helmholtz EOS (ResetFloor error policy) or the transition EOS (either error policy);
+//! stops the run at startup otherwise. Then sets the cgs -> code conversion factors from the code unit system of
 //! the DynGRMHD EOS (<mhd>/units), which is fixed for the whole run.
 
 void Nuclear::InitBurn() {
-  using DynGRHelm = dyngr::DynGRMHDPS<Primitive::EOSHelmholtz, Primitive::ResetFloor>;
-  auto *pdyngr = dynamic_cast<DynGRHelm*>(pmy_pack->pdyngr);
-  if (pdyngr == nullptr || pmy_pack->pmhd == nullptr) {
+  Primitive::UnitSystem code;
+  const bool supported = (pmy_pack->pmhd != nullptr) &&
+      VisitBurnDynGR(pmy_pack->pdyngr, [&](auto *pdyngr) {
+        code = pdyngr->eos.ps.GetEOS().GetCodeUnitSystem();
+      });
+  if (!supported) {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
               << "the nuclear burn (<nuclear> block) needs DynGRMHD with "
-              << "mhd/dyn_eos = helmholtz and mhd/dyn_error = reset_floor" << std::endl;
+              << "mhd/dyn_eos = helmholtz and mhd/dyn_error = reset_floor, or "
+              << "mhd/dyn_eos = transition" << std::endl;
     exit(EXIT_FAILURE);
   }
 
-  const Primitive::UnitSystem &code = pdyngr->eos.ps.GetEOS().GetCodeUnitSystem();
   const Primitive::UnitSystem cgs = Primitive::MakeCGS();
   time_c2c = cgs.TimeConversion(code);
   rho_c2c  = cgs.MassDensityConversion(code);
@@ -60,11 +119,15 @@ void Nuclear::InitBurn() {
 //----------------------------------------------------------------------------------------
 //! \fn void Nuclear::BurnStep(const Real h)
 //! \brief Burn over one network substep h [code time]. Selects the kernel for the
-//! DynGRMHD EOS policy (checked by InitBurn at startup); only the Helmholtz EOS for now.
+//! DynGRMHD EOS policy (checked by InitBurn at startup).
 //! Returns the number of failed cells on this rank.
 
 int Nuclear::BurnStep(const Real h) {
-  return BurnStepImpl<Primitive::EOSHelmholtz>(h);
+  int nfail = 0;
+  VisitBurnDynGR(pmy_pack->pdyngr, [&](auto *pdyngr) {
+    nfail = BurnStepImpl(pdyngr, h);
+  });
+  return nfail;
 }
 
 //----------------------------------------------------------------------------------------
@@ -73,22 +136,27 @@ int Nuclear::BurnStep(const Real h) {
 //! densities D*X[n] change: with the Helmholtz EOS, eps includes the nuclear binding
 //! energy, so the release keeps tau (and eps, at these low velocities, where
 //! tau ~ rho*eps) fixed and shows up as a higher T and p after ConToPrim.
-//! The network runs in cgs on a shallow copy of the EOS (it shares the table).
+//! The network runs in cgs on a shallow copy of the Helmholtz EOS (it shares the
+//! table); with the transition EOS that is its Helmholtz half, and only cells with
+//! transition weight 0 are burned (see the file header).
 //! Returns the number of cells of this rank where the Newton solver failed (singular
 //! matrix, no convergence within max_iter, or a non-finite result); the run is stopped
 //! by Nuclear::Integrate, on all ranks, at the end of the hydro step.
 
-template <class EOSPolicy>
-int Nuclear::BurnStepImpl(const Real h) {
-  using EOSType = Primitive::EOS<EOSPolicy, Primitive::ResetFloor>;
-  auto *pdyngr = static_cast<dyngr::DynGRMHDPS<EOSPolicy, Primitive::ResetFloor>*>(
-                 pmy_pack->pdyngr);
+template <class EOSPolicy, class ErrorPolicy>
+int Nuclear::BurnStepImpl(dyngr::DynGRMHDPS<EOSPolicy, ErrorPolicy> *pdyngr,
+                          const Real h) {
+  // The DynGRMHD EOS in code units (shallow copy), used for the transition weight.
+  const Primitive::EOS<EOSPolicy, ErrorPolicy> eos_hyd = pdyngr->eos.ps.GetEOS();
+  constexpr bool transition = std::is_base_of_v<SupportsTransition, EOSPolicy>;
+  const Real mb_hyd = eos_hyd.GetBaryonMass();
+  const int nscal = pmy_pack->pmhd->nscalars;
 
-  // cgs copy of the DynGRMHD EOS, captured by value into the per-cell kernel below.
+  // cgs copy of the Helmholtz EOS, captured by value into the per-cell kernel below.
   // A shallow copy: the table is shared, only its handles are copied. Rebuilt on every
   // call rather than cached at construction, so it carries the EOS floors set later
   // (e.g. by the pgen).
-  EOSType eos = pdyngr->eos.ps.GetEOS();
+  HelmEOS eos = HelmholtzHalf(eos_hyd);
   eos.SetCodeUnitSystem(Primitive::MakeCGS());
 
   Mesh *pm = pmy_pack->pmesh;
@@ -123,6 +191,16 @@ int Nuclear::BurnStepImpl(const Real h) {
     int i = (idx - m*nkji - k*nji - j*nx1) + is;
     k += ks;
     j += js;
+
+    // Transition EOS: burn only where the Helmholtz half applies alone (w = 0). The
+    // weight needs the temperature of the blended EOS, from the pressure like below.
+    if constexpr (transition) {
+      Real Yh[MAX_SPECIES] = {0.0};
+      for (int n=0; n<nscal; n++) { Yh[n] = w0(m,nmhd+n,k,j,i); }
+      const Real nb = w0(m,IDN,k,j,i)/mb_hyd;
+      const Real Th = eos_hyd.GetTemperatureFromP(nb, w0(m,IPR,k,j,i), Yh);
+      if (eos_hyd.GetTransitionWeight(nb, Th) > 0.0) { return; }
+    }
 
     Thermo state;
 

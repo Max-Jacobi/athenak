@@ -970,6 +970,8 @@ void ProblemGenerator::CallProblemGenerator(ParameterInput *pin, bool is_restart
     EOSCompose(pin, is_restart);
   } else if (pgen_fun_name.compare("eos_helmholtz") == 0) {
     EOSHelmholtz(pin, is_restart);
+  } else if (pgen_fun_name.compare("eos_transition") == 0) {
+    EOSTransition(pin, is_restart);
   } else if (pgen_fun_name.compare("gauss_legendre") == 0) {
     GaussLegendre(pin, is_restart);
 

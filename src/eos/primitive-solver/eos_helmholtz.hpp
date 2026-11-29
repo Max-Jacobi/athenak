@@ -29,10 +29,14 @@
 
 namespace Primitive {
 
+template<typename LogPolicy> class EOSTransition;
+
 class EOSHelmholtz : public EOSPolicyInterface, public SupportsEntropy,
                      public SupportsMassFractions, public SupportsTemperatureFromEntropy,
                      public SupportsSpecificHeat, public SupportsDensityFromPressure,
                      public SupportsCompositionDerivative {
+  // The transition EOS holds an EOSHelmholtz as its low-density half.
+  template<typename LP> friend class EOSTransition;
 
  public:
   enum TableVariables {

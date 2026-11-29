@@ -30,7 +30,9 @@
 #include "eos/primitive-solver/eos_compose.hpp"
 #include "eos/primitive-solver/eos_helmholtz.hpp"
 #include "eos/primitive-solver/eos_hybrid.hpp"
+#include "eos/primitive-solver/eos_transition.hpp"
 #include "eos/primitive-solver/reset_floor.hpp"
+#include "eos/primitive-solver/reset_floor_transition.hpp"
 #include "eos/primitive-solver/logs.hpp"
 
 // AthenaK headers
@@ -44,6 +46,10 @@
 #include "coordinates/coordinates.hpp"
 #include "coordinates/cell_locations.hpp"
 #include "nuclear/network/network.hpp"
+
+// The transition EOS carries the network mass fractions plus one Ye scalar.
+static_assert(MAX_SPECIES >= NSPECIES + 1,
+              "MAX_SPECIES (ps_types.hpp) must hold NSPECIES mass fractions and Ye");
 
 template<class EOSPolicy, class ErrorPolicy>
 class PrimitiveSolverHydro {
@@ -151,6 +157,96 @@ class PrimitiveSolverHydro {
       ps.GetEOSMutable().ReadTableFromFile(pin->GetString(block, "electron_table"));
       assert(ps.GetEOSMutable().IsInitialized());
     }
+    // Parameters for the transition (CompOSE + Helmholtz) EOS
+    if constexpr (
+         std::is_same_v<Primitive::EOSTransition<Primitive::NormalLogs>, EOSPolicy> ||
+         std::is_same_v<Primitive::EOSTransition<Primitive::NQTLogs>, EOSPolicy>) {
+      // Scalars: the NSPECIES network mass fractions (as for dyn_eos = helmholtz: A, Z
+      // and atomic mass excess from nuclear/network/network.hpp), then one Ye scalar
+      // for the table half.
+      Real A[NSPECIES], Z[NSPECIES], dm[NSPECIES];
+      for (int n = 0; n < NSPECIES; ++n) {
+        A[n] = aion(n);
+        Z[n] = zion(n);
+        dm[n] = dmass_ions(n);
+      }
+      const int nscal = pin->GetOrAddInteger(block, "nscalars", NSPECIES + 1);
+      if (nscal != NSPECIES + 1) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "<" << block << "> nscalars must be " << NSPECIES + 1
+                  << " with dyn_eos = transition (" << NSPECIES
+                  << " network mass fractions, then Ye)" << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
+      ps.GetEOSMutable().SetSpecies(NSPECIES, A, Z, dm);
+      std::string units = pin->GetOrAddString(block, "units", "geometric_solar");
+      if (!units.compare("geometric_solar")) {
+        ps.GetEOSMutable().SetCodeUnitSystem(Primitive::MakeGeometricSolar());
+      } else if (!units.compare("geometric_kilometer")) {
+        ps.GetEOSMutable().SetCodeUnitSystem(Primitive::MakeGeometricKilometer());
+      } else if (!units.compare("nuclear")) {
+        ps.GetEOSMutable().SetCodeUnitSystem(Primitive::MakeNuclear());
+      } else if (!units.compare("cgs")) {
+        ps.GetEOSMutable().SetCodeUnitSystem(Primitive::MakeCGS());
+      } else {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "Unknown unit system " << units << " requested."
+                  << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
+
+      // Optional Helmholtz cutoffs [fm^-3, MeV] and validity-ramp widths [decades]
+      // (set before init). Below helm_n_max the weight of the table rises linearly in
+      // log n over helm_n_ramp_dec decades, below helm_T_max linearly in log T over
+      // helm_T_ramp_dec decades.
+      if (pin->DoesParameterExist(block, "helm_n_max")) {
+        ps.GetEOSMutable().SetHelmholtzNMax(pin->GetReal(block, "helm_n_max"));
+      }
+      if (pin->DoesParameterExist(block, "helm_T_max")) {
+        ps.GetEOSMutable().SetHelmholtzTMax(pin->GetReal(block, "helm_T_max"));
+      }
+      if (pin->DoesParameterExist(block, "helm_n_ramp_dec") ||
+          pin->DoesParameterExist(block, "helm_T_ramp_dec")) {
+        ps.GetEOSMutable().SetHelmholtzRampDecades(
+            pin->GetOrAddReal(block, "helm_n_ramp_dec", 1.0),
+            pin->GetOrAddReal(block, "helm_T_ramp_dec", 0.5));
+      }
+
+      // Ion Coulomb (OCP) correction of the Helmholtz branch (eir_coulomb is the key
+      // of dyn_eos = helmholtz, accepted here too).
+      ps.GetEOSMutable().SetHelmholtzCoulomb(pin->GetOrAddBoolean(block, "helm_coulomb",
+          pin->GetOrAddBoolean(block, "eir_coulomb", true)));
+
+      // The (n, T) strip in which the table takes over at high temperature: explicit,
+      // default (T = 0.5 .. 0.6 MeV, one decade above the table's lowest density), or
+      // switched off, which leaves the density ramp below helm_n_max as the only blend.
+      if (pin->GetOrAddBoolean(block, "transition_density_only", false)) {
+        ps.GetEOSMutable().SetDensityOnly(true);
+      } else if (pin->DoesParameterExist(block, "transition_n_start")) {
+        ps.GetEOSMutable().SetTransition(
+            pin->GetReal(block, "transition_n_start"),
+            pin->GetReal(block, "transition_n_end"),
+            pin->GetReal(block, "transition_T_start"),
+            pin->GetReal(block, "transition_T_end"));
+      }
+
+      // Read the CompOSE (NSE) and Helmholtz electron tables (electron_table is the
+      // key of dyn_eos = helmholtz, accepted here too). The reference mass is m_u for
+      // both halves; there is no bmass parameter.
+      std::string fname = pin->GetString(block, "table");
+      std::string helm_fname = pin->DoesParameterExist(block, "helm_table") ?
+          pin->GetString(block, "helm_table") : pin->GetString(block, "electron_table");
+      ps.GetEOSMutable().InitializeTables(fname, helm_fname);
+
+      assert(ps.GetEOSMutable().IsInitialized());
+
+      // Hand the table validity edges to the transition-aware error policy.
+      if constexpr (std::is_same_v<Primitive::ResetFloorTransition, ErrorPolicy>) {
+        Real ld_n, hd_n, ld_t, hd_t;
+        ps.GetEOS().GetTableBoundaries(ld_n, hd_n, ld_t, hd_t);
+        ps.GetEOSMutable().SetTableBoundaries(ld_n, hd_n, ld_t, hd_t);
+      }
+    }
     // Parameters for Hybrid EoS
     if constexpr (
          std::is_same_v<Primitive::EOSHybrid<Primitive::NormalLogs>, EOSPolicy> ||
@@ -213,13 +309,23 @@ class PrimitiveSolverHydro {
     // Mass fractions default to a pure-species-0 atmosphere and must sum to 1, since
     // nothing renormalizes the cells after a floor or failure reset.
     constexpr bool mass_fractions = std::is_base_of_v<SupportsMassFractions, EOSPolicy>;
+    // Scalars behind the mass-fraction block (the Ye of the transition EOS) are not
+    // part of the sum.
+    const int nmf = ps.GetEOS().GetNMassFractions();
     Real ysum = 0.0;
+    Real yatm[MAX_SPECIES] = {0.0};
     for (int n = 0; n < ps.GetEOS().GetNSpecies(); n++) {
       std::stringstream spec_name;
       spec_name << "s" << n << "_atmosphere";
+      Real ydef = (mass_fractions && n == 0) ? 1.0 : 0.0;
+      if constexpr (std::is_base_of_v<SupportsTransition, EOSPolicy>) {
+        // Ye of the atmosphere defaults to that of its species
+        if (n == ps.GetEOS().GetYeIndex()) { ydef = ps.GetEOS().YeFromSpecies(yatm); }
+      }
       ps.GetEOSMutable().SetSpeciesAtmosphere(pin->GetOrAddReal(block, spec_name.str(),
-          (mass_fractions && n == 0) ? 1.0 : 0.0), n);
-      ysum += ps.GetEOS().GetSpeciesAtmosphere(n);
+                                                                ydef), n);
+      yatm[n] = ps.GetEOS().GetSpeciesAtmosphere(n);
+      if (n < nmf) { ysum += yatm[n]; }
     }
     const Real ytol = std::max<Real>(1e-12, 16*std::numeric_limits<Real>::epsilon());
     if (mass_fractions && fabs(ysum - 1.0) > ytol) {

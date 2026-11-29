@@ -30,6 +30,7 @@
 // include PrimitiveSolver stuff
 #include "eos/primitive-solver/idealgas.hpp"
 #include "eos/primitive-solver/reset_floor.hpp"
+#include "eos/primitive-solver/reset_floor_transition.hpp"
 
 namespace dyngr {
 
@@ -290,5 +291,13 @@ INSTANTIATE_CALC_FLUXES(Primitive::EOSHybrid<Primitive::NormalLogs>,
                         Primitive::ResetFloor)
 INSTANTIATE_CALC_FLUXES(Primitive::EOSHybrid<Primitive::NQTLogs>,
                         Primitive::ResetFloor)
+INSTANTIATE_CALC_FLUXES(Primitive::EOSTransition<Primitive::NormalLogs>,
+                        Primitive::ResetFloor)
+INSTANTIATE_CALC_FLUXES(Primitive::EOSTransition<Primitive::NQTLogs>,
+                        Primitive::ResetFloor)
+INSTANTIATE_CALC_FLUXES(Primitive::EOSTransition<Primitive::NormalLogs>,
+                        Primitive::ResetFloorTransition)
+INSTANTIATE_CALC_FLUXES(Primitive::EOSTransition<Primitive::NQTLogs>,
+                        Primitive::ResetFloorTransition)
 
 } // namespace dyngr

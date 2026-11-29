@@ -18,6 +18,10 @@
 #include "parameter_input.hpp"
 #include "tasklist/task_list.hpp"
 
+namespace dyngr {
+template<class EOSPolicy, class ErrorPolicy> class DynGRMHDPS;
+}
+
 namespace nuclear {
 
 //----------------------------------------------------------------------------------------
@@ -72,7 +76,8 @@ class Nuclear {
   // (nuclear_burn.cpp). The burn itself runs in cgs. Returns the number of cells of
   // this rank where the network solver failed; Integrate stops the run if any did.
   int BurnStep(const Real h);
-  template <class EOSPolicy> int BurnStepImpl(const Real h);
+  template <class EOSPolicy, class ErrorPolicy>
+  int BurnStepImpl(dyngr::DynGRMHDPS<EOSPolicy, ErrorPolicy> *pdyngr, const Real h);
 
   // Hydro ghost-zone refresh after the burn (see nuclear_task.cpp)
   TaskStatus InitRecvU(Driver* pdrive, int stage);
