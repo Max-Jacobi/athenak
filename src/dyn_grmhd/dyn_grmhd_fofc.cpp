@@ -131,8 +131,12 @@ void DynGRMHDPS<EOSPolicy, ErrorPolicy>::FOFC(Driver *pdriver, int stage) {
               }
             }
           }
-          if (utest_(m,indcs[n],k,j,i) > dmp_M_*varmax ||
-              utest_(m,indcs[n],k,j,i) < varmin/dmp_M_) {
+          // tau is negative where eps < 0 (cold matter bound more strongly than the
+          // reference mass, e.g. O16 relative to m_u), so widen each bound away from
+          // the stencil extremum whatever its sign.
+          const Real bmax = (varmax > 0.0) ? dmp_M_*varmax : varmax/dmp_M_;
+          const Real bmin = (varmin > 0.0) ? varmin/dmp_M_ : dmp_M_*varmin;
+          if (utest_(m,indcs[n],k,j,i) > bmax || utest_(m,indcs[n],k,j,i) < bmin) {
             fofc_(m,k,j,i) = true;
           }
         }
