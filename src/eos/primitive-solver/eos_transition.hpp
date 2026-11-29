@@ -477,6 +477,9 @@ class EOSTransition : public EOSPolicyInterface, public LogPolicy,
     if (m_initialized) update_bounds();
   }
   void SetHelmholtzCoulomb(bool use) { helmholtz_eos.SetCoulomb(use); }
+  void SetHelmholtzInterpolation(const std::string &scheme) {
+    helmholtz_eos.SetInterpolation(scheme);
+  }
   void SetHelmholtzRampDecades(Real n_dec, Real T_dec) {
     m_helm_n_ramp_dec = n_dec; m_helm_T_ramp_dec = T_dec;
     if (m_initialized) update_bounds();

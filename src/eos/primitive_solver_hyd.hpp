@@ -154,6 +154,10 @@ class PrimitiveSolverHydro {
       // Coulomb correction true/false and the electron table path. The Ye range
       // follows from the species list.
       ps.GetEOSMutable().SetCoulomb(pin->GetOrAddBoolean(block, "eir_coulomb", true));
+      // helm_interp = bilinear (per channel, .athtab) or biquintic (Timmes' Hermite
+      // scheme, electron_table is then helm_table.dat)
+      ps.GetEOSMutable().SetInterpolation(
+          pin->GetOrAddString(block, "helm_interp", "bilinear"));
       ps.GetEOSMutable().ReadTableFromFile(pin->GetString(block, "electron_table"));
       assert(ps.GetEOSMutable().IsInitialized());
     }
@@ -233,6 +237,8 @@ class PrimitiveSolverHydro {
       // Read the CompOSE (NSE) and Helmholtz electron tables (electron_table is the
       // key of dyn_eos = helmholtz, accepted here too). The reference mass is m_u for
       // both halves; there is no bmass parameter.
+      ps.GetEOSMutable().SetHelmholtzInterpolation(
+          pin->GetOrAddString(block, "helm_interp", "bilinear"));
       std::string fname = pin->GetString(block, "table");
       std::string helm_fname = pin->DoesParameterExist(block, "helm_table") ?
           pin->GetString(block, "helm_table") : pin->GetString(block, "electron_table");

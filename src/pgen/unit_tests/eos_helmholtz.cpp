@@ -177,7 +177,10 @@ void ProblemGenerator::EOSHelmholtz(ParameterInput *pin, const bool restart) {
 
   const Real tol = static_cast<Real>(std::numeric_limits<float>::epsilon());
   const Real tol_cv = 0.1;      // table derivative vs secant of the interpolant
-  const Real tol_units = 1e-12;
+  // The biquintic scheme takes cv from a second derivative of the Hermite interpolant
+  // (differences of node values over the cell width squared), which amplifies the
+  // roundoff of the T unit conversion, to 1e-7 in cold degenerate matter.
+  const Real tol_units = 1e-6;
   const Real tol_p = 1e-12;     // pressure residual of the density inversions
 
   bool success_all = true;
@@ -227,6 +230,12 @@ void ProblemGenerator::EOSHelmholtz(ParameterInput *pin, const bool restart) {
     // (b) n -> p -> n at fixed T. Off the round trip (ill-conditioned where radiation
     // dominates, non-monotonic P(n) where the Coulomb guard switches) the inversion
     // must still satisfy its contract P(n1, T) = p.
+    // Where pairs dominate, P depends on n only through the ions (1e-7 of P and
+    // less). The biquintic electron pressure has an interpolation error of that size
+    // within a cell, so P(n) has several roots there. Those points are held to the
+    // contract but not counted as rare events.
+    const Real n_pair = 0.183*T*T*T/(197.327*197.327*197.327)*exp(-0.511/T);
+    const bool pair_dom = !(0.49*n > 10.0*n_pair);
     Real p = eos.GetPressure(n, T, Y);
     Real n1 = eos.GetDensityFromPressureTemperature(p, T, Y);
     err = fabs(n1/n - 1.0);
@@ -235,7 +244,7 @@ void ProblemGenerator::EOSHelmholtz(ParameterInput *pin, const bool restart) {
     } else if (!(err <= tol)) {
       Real errp = fabs(eos.GetPressure(n1, T, Y)/p - 1.0);
       if (!(errp <= tol_p)) fail("n(p,T): P(n1,T) != p", n1, errp);
-      ncon++;
+      if (!pair_dom) { ncon++; }
     }
 
     // (c) (p, s) -> (n, T). NaN means the isentrope leaves the table at the solution.
@@ -247,7 +256,7 @@ void ProblemGenerator::EOSHelmholtz(ParameterInput *pin, const bool restart) {
     if (!isfinite(n2)) {
       nunr++;
     } else if (!(err <= tol)) {
-      ncon++;
+      if (!pair_dom) { ncon++; }
       Real p2 = eos.GetPressure(n2, T2, Y);
       Real errp = fabs(p2/p - 1.0);
       if (!(errp <= tol_p)) fail("n(p,s): P(n2,T2) != p", n2, errp);
@@ -283,8 +292,6 @@ void ProblemGenerator::EOSHelmholtz(ParameterInput *pin, const bool restart) {
     eos_cgs.GetSpecificInternalEnergyDX(n, T*Tc, Y, dedX_cgs);
     if (iY == 3) {
       const Real h = 1.0e-3;
-      const Real hbarc = 197.327, me = 0.511;  // MeV fm, MeV (T is in MeV here)
-      const Real n_pair = 0.183*T*T*T/(hbarc*hbarc*hbarc)*exp(-me/T);
       const int jmax = (0.49*n > 10.0*n_pair) ? 3 : 2;
       for (int j = 1; j < jmax; ++j) {
         Real Yp[MAX_SPECIES], Ym[MAX_SPECIES];

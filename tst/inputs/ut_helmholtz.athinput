@@ -65,6 +65,10 @@ gamma       = 1.6667          # unused with dyn_eos
 dfloor      = 1.0e-20
 tfloor      = 1.0e-6          # MeV
 electron_table = tables/electron_table.athtab
+# Timmes scheme (biquintic Hermite interpolation of the free energy, as in GR1D and
+# MESA) instead of bilinear channels. The table is then Timmes' helm_table.dat:
+#helm_interp = biquintic
+#electron_table = tables/helm_table.dat
 eir_coulomb = true
 nscalars    = 3               # He4, C12, O16; A, Z, dm from nuclear/network
 species_names = he4, c12, o16   # output labels only
