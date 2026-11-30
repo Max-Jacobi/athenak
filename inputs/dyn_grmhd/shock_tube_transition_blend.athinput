@@ -9,7 +9,7 @@
 # temperature floor adds energy. The run is a stability test, not a reference solution.
 # Scalars: nscalars = NSPECIES + 1, the network mass fractions first, Ye last.
 # Geometric solar units (rho_unit = 6.1758e17 g/cc, P_unit = 5.5505e38 erg/cc).
-# Needs tables/electron_table.athtab and a CompOSE table in AthenaK format (not in the
+# Needs Timmes' tables/helm_table.dat and a CompOSE table in AthenaK format (not in the
 # repo).
 
 <comment>
@@ -68,7 +68,7 @@ dyn_eos     = transition
 eos         = ideal           # compatibility placeholder
 dyn_error   = reset_floor
 table       = tables/SFHo.athtab             # CompOSE table (NSE half)
-helm_table  = tables/electron_table.athtab   # electron table of the Helmholtz half
+helm_table  = tables/helm_table.dat          # Timmes' electron table (Helmholtz half)
 helm_coulomb = true
 nscalars    = 4               # He4, C12, O16 (A, Z, dm from nuclear/network), then Ye
 species_names = he4, c12, o16, ye   # output labels only

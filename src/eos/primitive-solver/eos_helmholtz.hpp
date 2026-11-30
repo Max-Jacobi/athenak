@@ -107,8 +107,9 @@ class EOSHelmholtz : public EOSPolicyInterface, public SupportsEntropy,
     n_species = 0;  // SetSpecies must be called before the table is read
   }
 
-  KOKKOS_INLINE_FUNCTION Real TemperatureFromE(Real n, Real e, Real *Y) const {
-    return TemperatureFromEps(n, e/(mb*n) - 1.0, Y);
+  KOKKOS_INLINE_FUNCTION Real TemperatureFromE(Real n, Real e, Real *Y,
+                                               int *guess_it = nullptr) const {
+    return TemperatureFromEps(n, e/(mb*n) - 1.0, Y, guess_it);
   }
 
   //! Temperature from specific internal energy. guess_it, when given,
@@ -116,30 +117,16 @@ class EOSHelmholtz : public EOSPolicyInterface, public SupportsEntropy,
   //! call (the c2p iteration hot path).
   KOKKOS_INLINE_FUNCTION Real TemperatureFromEps(Real n, Real eps, Real *Y,
                                                  int *guess_it = nullptr) const {
-    // Lazy bounds: floor-clamped states (the atmosphere) hit the min early-out
-    // and never pay for the max bound.
-    Real eps_min = MinimumInternalEnergy(n, Y);
-    if (eps <= eps_min) { return min_T; }
-    Real eps_max = MaximumInternalEnergy(n, Y);
-    if (eps >= eps_max) { return max_T; }
+    // temperature_from_var clamps to [min_T, max_T]
     return temperature_from_var(ECLOGEPS, eps, n, Y, guess_it);
   }
 
   KOKKOS_INLINE_FUNCTION Real TemperatureFromP(Real n, Real p, Real *Y) const {
-    // Lazy bounds, as in TemperatureFromEps.
-    Real p_min = MinimumPressure(n, Y);
-    if (p <= p_min) { return min_T; }
-    Real p_max = MaximumPressure(n, Y);
-    if (p >= p_max) { return max_T; }
     return temperature_from_var(ECLOGP, p, n, Y);
   }
 
   KOKKOS_INLINE_FUNCTION Real TemperatureFromEntropy(Real n, Real s, Real *Y) const {
-    Real s_min = MinimumEntropy(n, Y);
-    Real s_max = MaximumEntropy(n, Y);
-    return (s <= s_min) ? min_T
-         : (s >= s_max) ? max_T
-                        : temperature_from_var(ECENT, s, n, Y);
+    return temperature_from_var(ECENT, s, n, Y);
   }
 
   //! Density at which the pressure is p at fixed T. NaN if p is not bracketed by
@@ -239,14 +226,33 @@ class EOSHelmholtz : public EOSPolicyInterface, public SupportsEntropy,
     const CoulombPrep cp = coulomb_prep(n, Y);
     const Real ln_ne = Kokkos::log(n*cp.comp.ye);
     const Real lT    = Kokkos::log(T);
-    auto ch = [&](int vi) {
-      return add_rad_ion_lin(vi, elec(vi, n*cp.comp.ye, T, ln_ne, lT), n, T, lT, Y, cp);
+    const Real ne    = n*cp.comp.ye;
+    // electron values of P, eps, dP/dT, deps/dT, dP/dn
+    const int chan[5] = {ECLOGP, ECLOGEPS, ECDPDT, ECDEPSDT, ECDPDN};
+    Real el[5];
+    if (m_biquintic) {  // one cell and one n_e sum per n_e derivative for all channels
+      int in, it;
+      Real w0, w1, a0[2][3], a1[2][3];
+      weight_idx_ln(&w0, &w1, &in, ln_ne);
+      weight_idx_lt(&w0, &w1, &it, lT);
+      herm_nsums(in, it, ne, 0, a0);
+      herm_nsums(in, it, ne, 1, a1);
+      el[0] = herm_tsum(ECLOGP,   it, ne, T, a1);
+      el[1] = herm_tsum(ECLOGEPS, it, ne, T, a0);
+      el[2] = herm_tsum(ECDPDT,   it, ne, T, a1);
+      el[3] = herm_tsum(ECDEPSDT, it, ne, T, a0);
+      el[4] = herm_cell(ECDPDN, in, it, ne, T);
+    } else {
+      for (int c = 0; c < 5; ++c) { el[c] = elec(chan[c], ne, T, ln_ne, lT); }
+    }
+    auto ch = [&](int c) {
+      return add_rad_ion_lin(chan[c], el[c], n, T, lT, Y, cp);
     };
-    Real pres    = ch(ECLOGP);
-    Real eps     = ch(ECLOGEPS);
-    Real dpresdt = ch(ECDPDT);                              // dP/dT [fm^-3]
-    Real dpresdn = ch(ECDPDN);                              // dP/dn [MeV]
-    Real cv      = ch(ECDEPSDT);                            // deps/dT [1/MeV]
+    Real pres    = ch(0);
+    Real eps     = ch(1);
+    Real dpresdt = ch(2);                                   // dP/dT [fm^-3]
+    Real cv      = ch(3);                                   // deps/dT [1/MeV]
+    Real dpresdn = ch(4);                                   // dP/dn [MeV]
     Real chit    = T/pres*dpresdt;
     Real chin    = n/pres*dpresdn;
     Real x       = pres*chit/(n*mb*T*cv);
@@ -639,11 +645,19 @@ class EOSHelmholtz : public EOSPolicyInterface, public SupportsEntropy,
       // dP/dn_e is clipped at zero as in helmholtz.f90
       return (iv == ECDPDN) ? Kokkos::fmax(v, 0.0) : (iv == ECNVARS) ? v*T : v;
     }
-    Real wn[3][2], a[2][3];
-    quintic_basis(xn, hn, (iv == ECLOGP || iv == ECDPDT) ? 1 : 0, wn);
+    Real a[2][3];
+    herm_nsums(in, it, ne, (iv == ECLOGP || iv == ECDPDT) ? 1 : 0, a);
+    return herm_tsum(iv, it, ne, T, a);
+  }
+
+  /// herm_nsum at both T nodes of cell (in, it), for the n_e derivative of order ord.
+  KOKKOS_INLINE_FUNCTION void herm_nsums(int in, int it, Real ne, int ord,
+                                         Real a[2][3]) const {
+    const Real hn = m_ne(in+1) - m_ne(in);
+    Real wn[3][2];
+    quintic_basis((ne - m_ne(in))/hn, hn, ord, wn);
     herm_nsum(in, it, wn, a[0]);
     herm_nsum(in, it+1, wn, a[1]);
-    return herm_tsum(iv, it, ne, T, a);
   }
 
   /// The n_e direction of the biquintic sum at T node it: a[k] multiplies the T basis
@@ -704,8 +718,9 @@ class EOSHelmholtz : public EOSPolicyInterface, public SupportsEntropy,
             wn1*(m_table(iv, in+1, it+1) - m_table(iv, in+1, it+0)))*m_id_log_t;
   }
 
-  /// Invert one table variable for temperature at fixed (n, Y). Returns NaN on
-  /// bracketing failure. var is the target value itself (P, eps or s), not its log:
+  /// Invert one table variable for temperature at fixed (n, Y). Returns min_T (max_T)
+  /// if var is not above (below) its value there, so callers need no bounds. var is
+  /// the target value itself (P, eps or s), not its log:
   /// the root of var - value is the root of log var - log value, and staying linear
   /// saves a log per evaluation. The analytic terms make f nonlinear in log T inside a
   /// cell, so refine with a false-position (Anderson-Bjorck) iteration.
@@ -769,21 +784,13 @@ class EOSHelmholtz : public EOSPolicyInterface, public SupportsEntropy,
     }
 
     if (!bracketed) {
+      // Floor-clamped states (the atmosphere) leave after one evaluation.
       ilo = 0;
       ihi = m_nt - 1;
       flo = f(ilo);
+      if (flo <= 0) { return min_T; }
       fhi = f(ihi);
-      while (flo*fhi > 0) {
-        if (ilo == ihi - 1) {
-          break;
-        } else {
-          ilo += 1;
-          flo = f(ilo);
-        }
-      }
-    }
-    if (flo*fhi > 0) {
-      return Kokkos::Experimental::quiet_NaN_v<Real>;
+      if (fhi >= 0) { return max_T; }
     }
     while (ihi - ilo > 1) {
       int ip = ilo + (ihi - ilo)/2;
@@ -940,7 +947,7 @@ class EOSHelmholtz : public EOSPolicyInterface, public SupportsEntropy,
   Real m_min_h;
   bool m_initialized;
   bool use_coulomb = true;  // ion Coulomb (OCP) correction
-  bool m_biquintic = false; // Timmes Hermite scheme instead of bilinear channels
+  bool m_biquintic = true;  // Timmes Hermite scheme instead of bilinear channels
 
   // Species list (see SetSpecies) and the per-species factors the composition
   // sums use: 1/A, Z/A, dm/A [MeV] and the nuclear mass A m_u + dm - Z me [MeV].

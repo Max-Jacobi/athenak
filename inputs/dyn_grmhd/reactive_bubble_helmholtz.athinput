@@ -69,6 +69,7 @@ dyn_error   = reset_floor
 dfloor      = 2.0e3       # density floor [g/cm^3]; the electron table starts at
                           # n_e ~ 1e-12 fm^-3 (~1.7e3 g/cm^3 for Ye = 1/2)
 tfloor      = 1.0e5       # temperature floor [K]
+helm_interp = bilinear    # the high-resolution table exists as .athtab only
 electron_table = src/pgen/fluids/helm_table_hires.athtab  # relative to the run
                           # directory; use an absolute path otherwise
 eir_coulomb = true

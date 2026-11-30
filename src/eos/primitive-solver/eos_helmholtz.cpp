@@ -115,10 +115,19 @@ void EOSHelmholtz::read_timmes_table(const std::string &fname) {
   std::ifstream file(fname, std::ios::binary);
   std::string buf((std::istreambuf_iterator<char>(file)),
                   std::istreambuf_iterator<char>());
-  if (!file || buf.compare(0, 1, "<") == 0) {
+  if (!file) {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
-              << "EOSHelmholtz: helm_interp = biquintic needs Timmes' helm_table.dat, "
-              << "cannot use '" << fname << "'" << std::endl;
+              << "EOSHelmholtz: cannot read the electron table '" << fname << "'"
+              << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
+  if (buf.compare(0, 1, "<") == 0) {
+    std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
+              << "EOSHelmholtz: '" << fname << "' is an .athtab table of bilinear "
+              << "channels. helm_interp = biquintic (the default) needs Timmes' "
+              << "helm_table.dat." << std::endl
+              << "Give that file, or set helm_interp = bilinear in <mhd> to keep "
+              << "using the .athtab table." << std::endl;
     std::exit(EXIT_FAILURE);
   }
 
@@ -205,7 +214,8 @@ void EOSHelmholtz::ReadTableFromFile(std::string fname) {
   auto read_result = table.ReadTable(fname);
   if (read_result.error != TableReader::ReadResult::SUCCESS) {
     std::cout << read_result.message << "\n"
-              << "Helmholtz table could not be read.\n";
+              << "Helmholtz table could not be read. helm_interp = bilinear needs an "
+              << ".athtab table.\n";
     std::exit(EXIT_FAILURE);
   }
   assert(table.GetNDimensions() == 2);

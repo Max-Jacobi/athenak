@@ -175,8 +175,8 @@ class EOS : public EOSPolicy, public ErrorPolicy {
 
   //! \fn Real GetTemperatureFromE(Real n, Real e, Real *Y, int *guess_it)
   //  \brief As above, but warm-starting the table-inversion bracket with the
-  //         index a previous call left in *guess_it. Only the transition EOS
-  //         consumes it; every other policy ignores the hint, so the caller
+  //         index a previous call left in *guess_it. The Helmholtz and transition
+  //         policies consume it; every other policy ignores the hint, so the caller
   //         needs no knowledge of the policy.
   //
   //  \param[in]     n         The number density
@@ -186,7 +186,7 @@ class EOS : public EOSPolicy, public ErrorPolicy {
   //                           initialized to -1 and reuse it across iterations.
   KOKKOS_INLINE_FUNCTION Real GetTemperatureFromE(Real n, Real e, Real *Y,
                                                   int *guess_it) const {
-    if constexpr (supports_transition) {
+    if constexpr (mass_fractions) {  // EOSHelmholtz, EOSTransition
       return TemperatureFromE(n, e*code_units.PressureConversion(eos_units), Y,
                               guess_it) *
              eos_units.TemperatureConversion(code_units);

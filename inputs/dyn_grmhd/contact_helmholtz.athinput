@@ -59,7 +59,7 @@ tfloor      = 1.0e-6          # MeV
 dyn_eos     = helmholtz
 eos         = ideal           # compatibility placeholder
 dyn_error   = reset_floor
-electron_table = tables/electron_table.athtab
+electron_table = tables/helm_table.dat   # Timmes' table (helm_interp = biquintic)
 eir_coulomb = true
 nscalars    = 3               # He4, C12, O16; A, Z, dm from nuclear/network
 species_names = he4, c12, o16   # output labels only
