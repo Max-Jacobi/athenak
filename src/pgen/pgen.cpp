@@ -976,6 +976,8 @@ void ProblemGenerator::CallProblemGenerator(ParameterInput *pin, bool is_restart
   // pre-defined unit tests
   } else if (pgen_fun_name.compare("eos_compose") == 0) {
     EOSCompose(pin, is_restart);
+  } else if (pgen_fun_name.compare("dual_energy_c2p") == 0) {
+    DualEnergyC2P(pin, is_restart);
   } else if (pgen_fun_name.compare("gauss_legendre") == 0) {
     GaussLegendre(pin, is_restart);
   } else if (pgen_fun_name.compare("efl_eigen_grhd") == 0) {

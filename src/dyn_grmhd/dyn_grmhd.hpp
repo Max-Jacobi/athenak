@@ -108,6 +108,12 @@ class DynGRMHD {
 
   // Storage for temperature
   DvceArray5D<Real> temperature;
+  // Dual-energy diagnostics of the last c2p (<mhd> dual_energy): 0 = 1 if T came from
+  // the entropy, 1 = non-adiabatic excess (tau - tau_s)/(W^2 P_s) of the entropy attempt
+  DvceArray5D<Real> de_diag;
+  // <mhd> init_tmin: the first PrimToConInit pins the pressure to P(n, T_min, Y) of the
+  // 3D table, so that initial data start at the table's minimum temperature
+  bool init_tmin;
 
   efl::EFLParams efl_params;
 
@@ -132,6 +138,7 @@ class DynGRMHDPS : public DynGRMHD {
   DynGRMHDPS(MeshBlockPack *ppack, ParameterInput *pin) :
       DynGRMHD(ppack, pin), eos("mhd", ppack, pin) {
     EFLCheckEOS(pin);
+    eos.de_diag = de_diag;
   }
   virtual ~DynGRMHDPS() {}
 

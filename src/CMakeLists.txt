@@ -160,6 +160,7 @@ add_executable(
         pgen/tests/be_collapse.cpp
 
         pgen/unit_tests/eos_compose.cpp
+        pgen/unit_tests/dual_energy_c2p.cpp
         pgen/unit_tests/gauss_legendre.cpp
         pgen/unit_tests/efl_eigen_grhd.cpp
         pgen/unit_tests/dyngr_frame.cpp

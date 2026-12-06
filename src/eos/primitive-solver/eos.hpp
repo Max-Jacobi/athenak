@@ -127,6 +127,8 @@ class EOS : public EOSPolicy, public ErrorPolicy {
   static constexpr bool supports_entropy = std::is_base_of_v<SupportsEntropy, EOSPolicy>;
   static constexpr bool supports_potentials =
     std::is_base_of_v<SupportsChemicalPotentials, EOSPolicy>;
+  static constexpr bool supports_T_from_s =
+    std::is_base_of_v<SupportsTemperatureFromEntropy, EOSPolicy>;
 
  public:
   //! \fn EOS()
@@ -217,6 +219,19 @@ class EOS : public EOSPolicy, public ErrorPolicy {
   KOKKOS_INLINE_FUNCTION Real GetEntropyPerBaryon(Real n, Real T, Real *Y) const {
     if constexpr (supports_entropy) {
       return EOSPolicy::Entropy(n, T*code_units.TemperatureConversion(eos_units), Y);
+    } else {
+      return std::numeric_limits<Real>::quiet_NaN();
+    }
+  }
+
+  //! \fn Real GetTemperatureFromEntropyPerBaryon(Real n, Real s, Real *Y)
+  //  \brief Temperature from number density, entropy per baryon [kB] and particle
+  //         fractions. NaN if the EOS has no entropy inversion.
+  KOKKOS_INLINE_FUNCTION Real GetTemperatureFromEntropyPerBaryon(Real n, Real s,
+                                                                 Real *Y) const {
+    if constexpr (supports_T_from_s) {
+      return EOSPolicy::TemperatureFromEntropy(n, s, Y) *
+             eos_units.TemperatureConversion(code_units);
     } else {
       return std::numeric_limits<Real>::quiet_NaN();
     }

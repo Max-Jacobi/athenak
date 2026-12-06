@@ -121,6 +121,16 @@ void EOSCompOSE<LogPolicy>::ReadTableFromFile(std::string fname) {
           }
         }
       }
+      // Limits of the optional second species, the entropy per baryon of the
+      // dual-energy scheme: the table range. s can be slightly negative at the lowest T
+      // (e.g. SNA heavy nuclei), so 0 would be a spurious floor above s(T_min).
+      Real s_min = table_Q2[0], s_max = table_Q2[0];
+      for (size_t i=0; i<m_nn*m_ny*m_nt; ++i) {
+        s_min = fmin(s_min, table_Q2[i]);
+        s_max = fmax(s_max, table_Q2[i]);
+      }
+      min_Y[1] = s_min;
+      max_Y[1] = s_max;
     }
 
     { // Read Q3-> mu_b

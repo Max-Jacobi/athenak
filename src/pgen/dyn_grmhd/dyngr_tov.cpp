@@ -215,6 +215,11 @@ struct TOVParams {
 };
 
 TOVParams *ptov_params;
+
+// Thermal history (TOVHistory, compose only): initial central density for the density
+// bins, and the log policy of the table.
+static Real hist_rhoc = 0.0;
+static bool hist_nqt = false;
 } // namespace
 
 void SetADMVariablesToTOV(MeshBlockPack *pmbp);
@@ -341,7 +346,7 @@ void SetupTOV(ParameterInput *pin, Mesh* pmy_mesh_) {
     Real r = sqrt(SQR(y1) + SQR(y2) + SQR(y3));
     Real rho, p, mass, alp, r_schw;
     Real vr = 0.;
-    Real p_pert = 0.;
+    Real dp = 0.;  // relative pressure perturbation (problem/p_pert)
     Real ye = ye_atmo;
     auto &use_ye_ = use_ye;
     if (!isotropic) {
@@ -350,7 +355,7 @@ void SetupTOV(ParameterInput *pin, Mesh* pmy_mesh_) {
         Real x = r/tov_.R_edge;
         vr = 0.5*v_pert*(3.0*x - x*x*x);
         auto rand_gen = rand_pool64.get_state();
-        p_pert = 2.0*p_pert*(rand_gen.frand() - 0.5);
+        dp = 2.0*p_pert*(rand_gen.frand() - 0.5);
         rand_pool64.free_state(rand_gen);
         if constexpr (use_ye) {
           ye = eos_.template GetYeFromRho<tov::LocationTag::Device>(rho);
@@ -363,7 +368,7 @@ void SetupTOV(ParameterInput *pin, Mesh* pmy_mesh_) {
         Real x = r_schw/tov_.R_edge;
         vr = 0.5*v_pert*(3.0*x - x*x*x);
         auto rand_gen = rand_pool64.get_state();
-        p_pert = 2.0*p_pert*(rand_gen.frand() - 0.5);
+        dp = 2.0*p_pert*(rand_gen.frand() - 0.5);
         rand_pool64.free_state(rand_gen);
         if constexpr (use_ye) {
           ye = eos_.template GetYeFromRho<tov::LocationTag::Device>(rho);
@@ -373,9 +378,9 @@ void SetupTOV(ParameterInput *pin, Mesh* pmy_mesh_) {
 
     // Set hydrodynamic quantities
     //w0_(m,IDN,k,j,i) = fmax(rho, tov_.dfloor);
-    //w0_(m,IPR,k,j,i) = fmax(p*(1. + p_pert), tov_.pfloor);
+    //w0_(m,IPR,k,j,i) = fmax(p*(1. + dp), tov_.pfloor);
     w0_(m,IDN,k,j,i) = rho;
-    w0_(m,IPR,k,j,i) = p*(1. + p_pert);
+    w0_(m,IPR,k,j,i) = p*(1. + dp);
     w0_(m,IVX,k,j,i) = (r > 0.0) ? vr*y1/r : 0.0;
     w0_(m,IVY,k,j,i) = (r > 0.0) ? vr*y2/r : 0.0;
     w0_(m,IVZ,k,j,i) = (r > 0.0) ? vr*y3/r : 0.0;
@@ -699,6 +704,8 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
 
   user_hist_func = &TOVHistory;
   pgen_final_func = &FinalizeTOV;
+  hist_rhoc = pin->GetReal("problem", "rhoc");
+  hist_nqt = pin->GetOrAddBoolean("mhd", "use_NQT", false);
   pmbp->padm->SetADMVariables = &SetADMVariablesToTOV;
   if (pmbp->pz4c != nullptr) {
     user_ref_func = &TOVRefinementCondition;
@@ -938,11 +945,115 @@ void FinalizeTOV(ParameterInput *pin, Mesh *pm) {
 }
 
 // History function
+//----------------------------------------------------------------------------------------
+//! \fn void TOVThermoHistory(HistoryData *pdata, Mesh *pm)
+//! \brief Artificial-heating diagnostics for a tabulated (compose) EOS, history columns 2..16:
+//!   T-max: max T where rho > 1e-4 rhoc
+//!   per bin b of rho/rhoc ([0.5,inf), [0.1,0.5), [1e-2,0.1), [1e-4,1e-2)):
+//!     M<b> = int D dV, MT<b> = int D T dV, Ms<b> = int D s dV, s = s(n, T, Y) per baryon
+//!   M-ent = mass whose T came from the entropy (dual-energy scheme), M-dex = int D de dV
+//!   with de the non-adiabatic excess (tau - tau_s)/(W^2 P_s) of the entropy attempt.
+//! Divide MT<b>, Ms<b> by M<b> for mass-weighted means. rhoc is the input problem/rhoc.
+template<class LogPolicy>
+void TOVThermoHistory(HistoryData *pdata, Mesh *pm) {
+  MeshBlockPack *pmbp = pm->pmb_pack;
+  auto eos = static_cast<dyngr::DynGRMHDPS<Primitive::EOSCompOSE<LogPolicy>,
+                                           Primitive::ResetFloor>*>(pmbp->pdyngr)
+             ->eos.ps.GetEOS();
+  auto &w0_ = pmbp->pmhd->w0;
+  auto &u0_ = pmbp->pmhd->u0;
+  auto &temp_ = pmbp->pdyngr->temperature;
+  auto &de_ = pmbp->pdyngr->de_diag;
+  auto &size = pmbp->pmb->mb_size;
+  const int nmhd = pmbp->pmhd->nmhd;
+  const int nscal = pmbp->pmhd->nscalars;
+  const bool dual = (pmbp->pdyngr->de_diag.extent_int(1) == 2);
+  const Real mb = eos.GetBaryonMass();
+  const Real rhoc = hist_rhoc;
+
+  auto &indcs = pm->pmb_pack->pmesh->mb_indcs;
+  int is = indcs.is; int nx1 = indcs.nx1;
+  int js = indcs.js; int nx2 = indcs.nx2;
+  int ks = indcs.ks; int nx3 = indcs.nx3;
+  const int nmkji = (pmbp->nmb_thispack)*nx3*nx2*nx1;
+  const int nkji = nx3*nx2*nx1;
+  const int nji = nx2*nx1;
+  array_sum::GlobalSum sums;
+  Real T_max = 0.0;
+  Kokkos::parallel_reduce("TOVThermoHist", Kokkos::RangePolicy<>(DevExeSpace(), 0, nmkji),
+  KOKKOS_LAMBDA(const int &idx, array_sum::GlobalSum &mb_sum, Real &mb_tmax) {
+    int m = (idx)/nkji;
+    int k = (idx - m*nkji)/nji;
+    int j = (idx - m*nkji - k*nji)/nx1;
+    int i = (idx - m*nkji - k*nji - j*nx1) + is;
+    k += ks;
+    j += js;
+
+    const Real rho = w0_(m,IDN,k,j,i);
+    const Real x = rho/rhoc;
+    const int b = (x >= 0.5) ? 0 : (x >= 0.1) ? 1 : (x >= 1e-2) ? 2 : (x >= 1e-4) ? 3 : -1;
+    if (b < 0) {
+      return;
+    }
+    const Real dm = u0_(m,IDN,k,j,i)*size.d_view(m).dx1*size.d_view(m).dx2*
+                    size.d_view(m).dx3;
+    const Real T = temp_(m,0,k,j,i);
+    Real Y[MAX_SPECIES] = {0.0};
+    for (int n = 0; n < nscal; ++n) {
+      Y[n] = w0_(m,nmhd+n,k,j,i);
+    }
+    const Real s = eos.GetEntropyPerBaryon(rho/mb, T, Y);
+
+    array_sum::GlobalSum h;
+    h.the_array[3*b + 0] = dm;
+    h.the_array[3*b + 1] = dm*T;
+    h.the_array[3*b + 2] = dm*s;
+    if (dual) {
+      h.the_array[12] = dm*de_(m,0,k,j,i);
+      h.the_array[13] = dm*de_(m,1,k,j,i);
+    }
+    mb_sum += h;
+    mb_tmax = fmax(mb_tmax, T);
+  }, Kokkos::Sum<array_sum::GlobalSum>(sums), Kokkos::Max<Real>(T_max));
+
+#if MPI_PARALLEL_ENABLED
+  // The history writer sums over ranks; take the maximum on rank 0 instead.
+  if (global_variable::my_rank == 0) {
+    MPI_Reduce(MPI_IN_PLACE, &T_max, 1, MPI_ATHENA_REAL, MPI_MAX, 0, MPI_COMM_WORLD);
+  } else {
+    MPI_Reduce(&T_max, &T_max, 1, MPI_ATHENA_REAL, MPI_MAX, 0, MPI_COMM_WORLD);
+    T_max = 0.;
+  }
+#endif
+
+  const char *bin[4] = {"0", "1", "2", "3"};
+  pdata->label[2] = "T-max";
+  pdata->hdata[2] = T_max;
+  for (int b = 0; b < 4; ++b) {
+    pdata->label[3 + 3*b] = std::string("M") + bin[b];
+    pdata->label[4 + 3*b] = std::string("MT") + bin[b];
+    pdata->label[5 + 3*b] = std::string("Ms") + bin[b];
+  }
+  pdata->label[15] = "M-ent";
+  pdata->label[16] = "M-dex";
+  for (int n = 0; n < 14; ++n) {
+    pdata->hdata[3 + n] = sums.the_array[n];
+  }
+}
+
 void TOVHistory(HistoryData *pdata, Mesh *pm) {
   // Select the number of outputs and create labels for them.
-  pdata->nhist = 2;
+  const bool thermo = (pm->pmb_pack->pdyngr->eos_policy == DynGRMHD_EOS::eos_compose);
+  pdata->nhist = thermo ? 17 : 2;
   pdata->label[0] = "rho-max";
   pdata->label[1] = "alpha-min";
+  if (thermo) {
+    if (hist_nqt) {
+      TOVThermoHistory<Primitive::NQTLogs>(pdata, pm);
+    } else {
+      TOVThermoHistory<Primitive::NormalLogs>(pdata, pm);
+    }
+  }
 
   // capture class variables for kernel
   auto &w0_ = pm->pmb_pack->pmhd->w0;

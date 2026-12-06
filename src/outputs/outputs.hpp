@@ -21,7 +21,7 @@
     #error NHISTORY > NREDUCTION in outputs.hpp
 #endif
 
-#define NOUTPUT_CHOICES 155
+#define NOUTPUT_CHOICES 156
 // choices for output variables used in <ouput> blocks in input file
 // TO ADD MORE CHOICES:
 //   - add more strings to array below, change NOUTPUT_CHOICES above appropriately
@@ -102,7 +102,9 @@ static const char *var_choice[NOUTPUT_CHOICES] = {
   // Gravity (153)
   "grav_phi",
   // EFL entropy-residual sensor (154)
-  "mhd_efl_er"
+  "mhd_efl_er",
+  // Dual-energy branch flag and excess (155)
+  "mhd_de"
 };
 
 

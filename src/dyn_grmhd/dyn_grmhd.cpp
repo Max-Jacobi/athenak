@@ -120,6 +120,7 @@ DynGRMHD* BuildDynGRMHD(MeshBlockPack *ppack, ParameterInput *pin) {
 
 DynGRMHD::DynGRMHD(MeshBlockPack *pp, ParameterInput *pin) :
     temperature("temperature",1,1,1,1,1),
+    de_diag("de_diag",1,1,1,1,1),
     pmy_pack(pp) {
   std::string rsolver = pin->GetString("mhd", "rsolver");
   if (rsolver.compare("llf") == 0) {
@@ -144,6 +145,7 @@ DynGRMHD::DynGRMHD(MeshBlockPack *pp, ParameterInput *pin) :
     std::exit(EXIT_FAILURE);
   }
   scratch_level = pin->GetOrAddInteger("mhd", "dyn_scratch", 0);
+  init_tmin = pin->GetOrAddBoolean("mhd", "init_tmin", false);
   enforce_maximum = pin->GetOrAddBoolean("mhd", "enforce_maximum", true);
   dmp_M = pin->GetOrAddReal("mhd", "dmp_M", 1.2);
   scalar_pplimiter = pin->GetOrAddBoolean("mhd", "scalar_pplimiter", true);
@@ -192,6 +194,9 @@ DynGRMHD::DynGRMHD(MeshBlockPack *pp, ParameterInput *pin) :
     int ncells2 = (indcs.nx2 > 1)? (indcs.nx2 + 2*(indcs.ng)) : 1;
     int ncells3 = (indcs.nx3 > 1)? (indcs.nx3 + 2*(indcs.ng)) : 1;
     Kokkos::realloc(temperature, nmb, 1, ncells3, ncells2, ncells1);
+    if (pin->GetOrAddBoolean("mhd", "dual_energy", false)) {
+      Kokkos::realloc(de_diag, nmb, 2, ncells3, ncells2, ncells1);
+    }
   }
 }
 
@@ -306,8 +311,36 @@ void DynGRMHDPS<EOSPolicy, ErrorPolicy>::QueueDynGRMHDTasks() {
 template<class EOSPolicy, class ErrorPolicy>
 void DynGRMHDPS<EOSPolicy, ErrorPolicy>::PrimToConInit(int is, int ie, int js, int je,
                                                     int ks, int ke) {
+  // The first call sets up the initial data (pgen); later calls fill boundary ghost cells.
+  // On a restart the first call is a boundary call, where both settings are harmless.
+  if (init_tmin) {
+    // Initial data carry no temperature, and a P -> T inversion of the cold pressure can
+    // land on a higher root where P(T) is not monotone. Pin p to P(n, T_min, Y) of the
+    // 3D table instead (a hair below it, so that T(P) = T_min).
+    init_tmin = false;
+    int nmb = pmy_pack->nmb_thispack;
+    auto &prim = pmy_pack->pmhd->w0;
+    auto &eos_ = eos.ps.GetEOS();
+    int &nmhd  = pmy_pack->pmhd->nmhd;
+    int &nscal = pmy_pack->pmhd->nscalars;
+    const Real mb = eos_.GetBaryonMass();
+    const Real Tmin = eos_.GetMinimumTemperature();
+    par_for("init_tmin", DevExeSpace(), 0, nmb-1, ks, ke, js, je, is, ie,
+    KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+      Real n = prim(m, IDN, k, j, i)/mb;
+      if (n < eos_.GetMinimumDensity()) {
+        return;
+      }
+      Real Y[MAX_SPECIES] = {0.};
+      for (int s = 0; s < nscal; s++) {
+        Y[s] = prim(m, nmhd + s, k, j, i);
+      }
+      prim(m, IPR, k, j, i) = eos_.GetPressure(n, Tmin, Y)*(1.0 - 1.0e-8);
+    });
+  }
   eos.PrimToCons(pmy_pack->pmhd->w0, pmy_pack->pmhd->bcc0, pmy_pack->pmhd->u0,
                  is, ie, js, je, ks, ke);
+  eos.init_entropy = false;
   if (pmy_pack->ptmunu != nullptr) {
     bool fixed = fixed_evolution;
     fixed_evolution = false;

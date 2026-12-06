@@ -490,6 +490,11 @@ BaseTypeOutput::BaseTypeOutput(ParameterInput *pin, Mesh *pm, OutputParameters o
       outvars.emplace_back("efl_er",0,&(pm->pmb_pack->pdyngr->efl_data.er));
     }
 
+    if (variable.compare("mhd_de") == 0) {
+      outvars.emplace_back("de_entropy",0,&(pm->pmb_pack->pdyngr->de_diag));
+      outvars.emplace_back("de_excess",1,&(pm->pmb_pack->pdyngr->de_diag));
+    }
+
     // MHD temperature
     if (variable.compare("mhd_t") == 0 ||
         ((variable.compare("mhd_w") == 0 ||

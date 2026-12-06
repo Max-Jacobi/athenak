@@ -152,6 +152,29 @@ void PerformTests(Mesh *pmesh, ParameterInput *pin) {
     // Try to invert the energy to get temperature
     Real T_test = eos.GetTemperatureFromE(n, e, Y);
 
+    // Same for the entropy (dual-energy scheme). Where s(T) is not monotone the lowest
+    // root may differ from T, so accept any T_s that reproduces s.
+    const bool in_table = !(n < nmin || n > nmax || Y[0] < Ymin || Y[0] > Ymax ||
+                            T < Tmin || T > Tmax);
+    Real s = eos.GetEntropyPerBaryon(n, T, Y);
+    Real T_s = eos.GetTemperatureFromEntropyPerBaryon(n, s, Y);
+    if (in_table) {
+      Real s_test = eos.GetEntropyPerBaryon(n, T_s, Y);
+      Real err_s = (s_test - s)/Kokkos::fmax(Kokkos::fabs(s), 1e-10);
+      if (Kokkos::fabs(T_s/T - 1.) > tol && Kokkos::fabs(err_s) > tol) {
+        Kokkos::printf("Entropy inversion failed:\n"
+                       "  n = %20.17g  Y = %20.17g  T = %20.17g  s = %20.17g\n"
+                       "  T_s = %20.17g  s(T_s) = %20.17g\n",
+                       n, Y[0], T, s, T_s, s_test);
+        success = false;
+      }
+    } else if (!(T_s >= Tmin*(1. - tol) && T_s <= Tmax*(1. + tol))) {
+      Kokkos::printf("Entropy inversion outside the table gives an invalid T:\n"
+                     "  n = %20.17g  Y = %20.17g  T = %20.17g  T_s = %20.17g\n",
+                     n, Y[0], T, T_s);
+      success = false;
+    }
+
     // Check the error on T
     Real error = T_test/T - 1.;
     if (Kokkos::fabs(error) > tol) {
@@ -219,6 +242,16 @@ void PerformTests(Mesh *pmesh, ParameterInput *pin) {
     // Check that we recover the minimum temperature.
     Real T_p = eos.GetTemperatureFromP(n, P_pert, Y);
     Real T_e = eos.GetTemperatureFromE(n, e_pert, Y);
+    // An entropy below s(T_min) (which can be negative) must give T_min.
+    Real s0 = eos.GetEntropyPerBaryon(n, T, Y);
+    Real T_s = eos.GetTemperatureFromEntropyPerBaryon(n, s0 - 0.5*Kokkos::fabs(s0) - 1e-6,
+                                                      Y);
+    if (Kokkos::fabs(T_s/T - 1.) > tol) {
+      Kokkos::printf("The temperature was not recovered correctly from entropy:\n"
+                     "  n = %20.17g  Y = %20.17g  T = %20.17g  T_s = %20.17g\n",
+                     n, Y[0], T, T_s);
+      success = false;
+    }
 
     Real error_p = T_p/T - 1.;
     Real error_e = T_e/T - 1.;
@@ -247,6 +280,36 @@ void PerformTests(Mesh *pmesh, ParameterInput *pin) {
   }, Kokkos::LAnd<bool>(pert_success));
 
   global_success = global_success && pert_success;
+
+  // Monotonicity of s(T) on the test grid (inside the table). Non-monotone s means T(s)
+  // is multi-valued there and the inversion takes the lowest root.
+  int n_nonmono = 0;
+  Kokkos::parallel_reduce("pgen_test", Kokkos::RangePolicy<>(DevExeSpace(), 0, nkj),
+  KOKKOS_LAMBDA(const int &idx, int &count) {
+    const int in = idx/nj;
+    const int iY = idx - in*nj;
+    Real Y[MAX_SPECIES] = {0.0};
+    Real n = logs.exp2_(lnmin + in*dln);
+    Y[0] = Ymin + iY*dY;
+    Real s_prev = eos.GetEntropyPerBaryon(n, logs.exp2_(lTmin), Y);
+    for (int iT = 1; iT < nT; ++iT) {
+      Real s_next = eos.GetEntropyPerBaryon(n, logs.exp2_(lTmin + iT*dlT), Y);
+      if (s_next <= s_prev) count += 1;
+      s_prev = s_next;
+    }
+  }, Kokkos::Sum<int>(n_nonmono));
+  std::cout << "Entropy s(T) non-monotone on " << n_nonmono << " of "
+            << nkj*(nT - 1) << " test-grid intervals\n";
+
+  // The optional second species (entropy per baryon) has the table's s range.
+  std::cout << "Entropy species limits: [" << eos.GetMinimumSpeciesFraction(1) << ", "
+            << eos.GetMaximumSpeciesFraction(1) << "]\n";
+  if (!(eos.GetMinimumSpeciesFraction(1) < eos.GetMaximumSpeciesFraction(1))) {
+    std::cout << "Entropy species limits are not set: ["
+              << eos.GetMinimumSpeciesFraction(1) << ", "
+              << eos.GetMaximumSpeciesFraction(1) << "]\n";
+    global_success = false;
+  }
 
   if (!global_success) {
     std::cout << "The test was not successful...\n";

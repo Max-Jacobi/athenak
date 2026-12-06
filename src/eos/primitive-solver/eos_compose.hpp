@@ -30,7 +30,8 @@ namespace Primitive {
 
 template<typename LogPolicy>
 class EOSCompOSE : public EOSPolicyInterface, public LogPolicy, public SupportsEntropy,
-                   public SupportsChemicalPotentials {
+                   public SupportsChemicalPotentials,
+                   public SupportsTemperatureFromEntropy {
  private:
   using LogPolicy::log2_;
   using LogPolicy::exp2_;
@@ -109,6 +110,16 @@ class EOSCompOSE : public EOSPolicyInterface, public LogPolicy, public SupportsE
     }
     Real log_p = log2_(p);
     return temperature_from_var(ECLOGP, log_p, n, Y[0]);
+  }
+
+  /// Temperature from entropy per baryon [kB]. Clamped to [min_T, max_T] when s lies
+  /// outside s(n, T, Yq) at the table edges in T.
+  KOKKOS_INLINE_FUNCTION Real TemperatureFromEntropy(Real n, Real s, Real *Y) const {
+    assert (m_initialized);
+    if (n < min_n) {
+      return min_T;
+    }
+    return temperature_from_var(ECENT, s, n, Y[0]);
   }
 
   /// Calculate the energy density using.
@@ -332,8 +343,9 @@ class EOSCompOSE : public EOSPolicyInterface, public LogPolicy, public SupportsE
     // Number of species must be within limits
     assert (n<=MAX_SPECIES && n>=0);
 
-    // Only 1 species is implemented for tables
-    assert (n == 1);
+    // Species 0 is Yq. An optional species 1 carries the entropy per baryon of the
+    // dual-energy scheme; the table never reads it.
+    assert (n == 1 || n == 2);
 
     n_species = n;
     return;
@@ -446,7 +458,7 @@ class EOSCompOSE : public EOSPolicyInterface, public LogPolicy, public SupportsE
     }
     int ihi = ilo + 1;
 
-    if (flo*fhi>0.0 && (iv==ECLOGP || iv==ECLOGE)) {
+    if (flo*fhi>0.0 && (iv==ECLOGP || iv==ECLOGE || iv==ECENT)) {
       /*if (iv == ECLOGE) {
         Real vlo = eval_at_nty(iv,n,min_T,Yq);
         Real vhi = eval_at_nty(iv,n,max_T,Yq);

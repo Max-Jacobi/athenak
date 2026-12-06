@@ -28,6 +28,10 @@ struct SolverResult {
   bool cons_floor;
   bool prim_floor;
   bool cons_adjusted;
+  // Dual-energy scheme (PrimitiveSolver::dual_energy)
+  bool entropy_branch = false;  // T was taken from the advected entropy, tau was reset
+  bool s_synced = false;        // energy branch: cons[CYD+1] was reset to D*s(n, T, Y)
+  Real de_excess = 0.0;         // (tau - tau_s)/(W^2 P_s) of the entropy attempt
 };
 
 } // namespace Primitive

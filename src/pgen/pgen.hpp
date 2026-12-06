@@ -79,6 +79,7 @@ class ProblemGenerator {
 
   // predefined problem generator functions for unit tests
   void EOSCompose(ParameterInput *pin, const bool restart);
+  void DualEnergyC2P(ParameterInput *pin, const bool restart);
   void GaussLegendre(ParameterInput *pin, const bool restart);
   void EFLEigenGRHD(ParameterInput *pin, const bool restart);
   void DynGRFrame(ParameterInput *pin, const bool restart);

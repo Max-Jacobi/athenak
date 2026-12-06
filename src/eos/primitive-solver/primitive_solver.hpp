@@ -89,7 +89,8 @@ class PrimitiveSolver {
    public:
     KOKKOS_INLINE_FUNCTION
     Real operator()(Real mu, Real D, Real q, Real bsq, Real rsq, Real rbsq, Real *Y,
-        const EOS<EOSPolicy, ErrorPolicy> * peos, Real* n, Real* T, Real* P) const {
+        const EOS<EOSPolicy, ErrorPolicy> * peos, Real* n, Real* T, Real* P,
+        bool use_s = false) const {
       // We need to get some utility quantities first.
       const Real x = 1.0/(1.0 + mu*bsq);
       const Real xsq = x*x;
@@ -130,7 +131,17 @@ class PrimitiveSolver {
 
       // Now we can get an estimate of the temperature, and from that, the pressure and
       // enthalpy.
-      Real That = peos->GetTemperatureFromE(nhat, ehat, Y);
+      // use_s (dual-energy scheme): T from the entropy per baryon Y[1], floored like the
+      // primitive floor would, so that the root is consistent with the floored state.
+      Real That;
+      if constexpr (kDualEnergy) {
+        That = use_s ?
+            Kokkos::fmax(peos->GetTemperatureFromEntropyPerBaryon(nhat, Y[1], Y),
+                         peos->GetTemperatureFloor()) :
+            peos->GetTemperatureFromE(nhat, ehat, Y);
+      } else {
+        That = peos->GetTemperatureFromE(nhat, ehat, Y);
+      }
       peos->ApplyTemperatureLimits(That);
       ehat = peos->GetEnergy(nhat, That, Y);
       Real Phat = peos->GetPressure(nhat, That, Y);
@@ -142,7 +153,8 @@ class PrimitiveSolver {
       Real nu_b = (D*eoverD + Phat)/D;
       //Real nu_b = (1.0 + ahat)*eoverD;
       //Real nu_b = (1.0 + ahat)*eoverD;
-      Real nuhat = Kokkos::fmax(nu_a, nu_b);
+      // The energy estimate nu_b does not apply when T comes from the entropy.
+      Real nuhat = use_s ? nu_a : Kokkos::fmax(nu_a, nu_b);
 
       // Finally, we can get an estimate for muhat.
       Real muhat = 1.0/(nuhat + mu*rbarsq);
@@ -200,12 +212,27 @@ class PrimitiveSolver {
  public:
   Real tol;
 
+  // Dual-energy scheme. With dual_energy and two species (Y[1] = entropy per baryon in
+  // kB), cells with D > rho_de first recover T from the entropy. That state is accepted,
+  // and tau is reset to it, unless tau holds more non-adiabatic energy density than
+  // eta_de*P_s: (tau - tau_s)/W^2 >= eta_de*P_s, i.e. shock heating. Otherwise the
+  // usual energy recovery runs and the entropy is reset to s(n, T, Y).
+  bool dual_energy;
+  Real rho_de;
+  Real eta_de;
+  // Only EOS policies with an entropy inversion compile the dual-energy code.
+  static constexpr bool kDualEnergy =
+      std::is_base_of_v<SupportsTemperatureFromEntropy, EOSPolicy>;
+
   /// Constructor
   //PrimitiveSolver(EOS<EOSPolicy, ErrorPolicy> *eos) : peos(eos) {
   PrimitiveSolver() {
     //root = NumTools::Root();
     tol = 1e-15;
     root.iterations = 30;
+    dual_energy = false;
+    rho_de = 0.0;
+    eta_de = 0.0;
   }
 
   /// Destructor
@@ -356,7 +383,19 @@ SolverResult PrimitiveSolver<EOSPolicy, ErrorPolicy>::ConToPrim(Real prim[NPRIM]
 
   // Check the conserved variables for consistency and do whatever
   // the EOSPolicy wants us to.
+  const Real D_raw = D, tau_raw = tau;
   bool floored = eos.ApplyConservedFloor(D, S_d, tau, Y, Bsq);
+  // Dual energy: the entropy branch ignores tau and resets it, so a tau floor is deferred
+  // to the energy branch. tau synced to the T_atm adiabat sits on the floor, and every
+  // negative step error would otherwise count as a floor (and trip FOFC).
+  bool tau_floor_deferred = false;
+  if constexpr (kDualEnergy) {
+    if (floored && dual_energy && n_species == 2 && D > rho_de && D == D_raw) {
+      tau = tau_raw;
+      floored = false;
+      tau_floor_deferred = true;
+    }
+  }
   solver_result.cons_floor = floored;
   if (floored && eos.IsConservedFlooringFailure()) {
     HandleFailure(prim, cons, b, g3d);
@@ -490,6 +529,71 @@ SolverResult PrimitiveSolver<EOSPolicy, ErrorPolicy>::ConToPrim(Real prim[NPRIM]
   }
 
 
+  // Dual-energy scheme: in dense cells try the entropy recovery first.
+  const Real mb = eos.GetBaryonMass();
+  if constexpr (kDualEnergy) {
+  if (dual_energy && n_species == 2 && D > rho_de) {
+    Real n_s, T_s, P_s, mu_s;
+    Real mul_s = mul, muh_s = muh;
+    bool ok = root.FalsePosition(RootFunction, mul_s, muh_s, mu_s, tol,
+                                 D, q, bsqr, rsqr, rbsqr, Y, &eos, &n_s, &T_s, &P_s, true);
+    if (ok) {
+      // FalsePosition can return at a bound with n, T, P from the other bound's call.
+      RootFunction(mu_s, D, q, bsqr, rsqr, rbsqr, Y, &eos, &n_s, &T_s, &P_s, true);
+    }
+    if (ok && n_s*mb > rho_de) {
+      const Real W_s = D/(n_s*mb);
+      const Real Wmux_s = W_s*mu_s/(1.0 + mu_s*bsqr);
+      const Real rbmu_s = rb*mu_s;
+      Real prim_s[NPRIM];
+      Real cons_s[NCONS];
+      prim_s[PRH] = n_s;
+      prim_s[PPR] = P_s;
+      prim_s[PTM] = T_s;
+      prim_s[PVX] = Wmux_s*(r_u[0] + rbmu_s*b_u[0]);
+      prim_s[PVY] = Wmux_s*(r_u[1] + rbmu_s*b_u[1]);
+      prim_s[PVZ] = Wmux_s*(r_u[2] + rbmu_s*b_u[2]);
+      for (int s = 0; s < n_species; s++) {
+        prim_s[PYF + s] = Y[s];
+      }
+      PrimToCon(prim_s, cons_s, b, g3d);
+      // Non-adiabatic energy in tau relative to the entropy state, as a fraction of the
+      // pressure: d(tau) ~ W^2 de at fixed n and v, so de/P = d(tau)/(W^2 P). eps itself is
+      // no good scale, it can be zero or negative (nuclear binding, m_b ~ m_n).
+      const Real de = (tau - cons_s[CTA])/(W_s*W_s*P_s);
+      solver_result.de_excess = de;
+      if (de < eta_de) {
+        for (int i = 0; i < NPRIM; i++) {
+          prim[i] = prim_s[i];
+        }
+        if (solver_result.cons_adjusted || solver_result.cons_floor) {
+          // D was rescaled (magnetization) or floored: rewrite everything.
+          for (int i = 0; i < NCONS; i++) {
+            cons[i] = cons_s[i];
+          }
+        } else {
+          // Only tau changes; D, S and DY stay exactly conserved.
+          cons[CTA] = cons_s[CTA];
+        }
+        solver_result.iterations = root.iterations;
+        solver_result.entropy_branch = true;
+        solver_result.cons_adjusted = true;
+        return solver_result;
+      }
+    }
+  }
+  }  // if constexpr (kDualEnergy)
+  if (tau_floor_deferred) {
+    floored = eos.ApplyConservedFloor(D, S_d, tau, Y, Bsq);
+    solver_result.cons_floor = floored;
+    if (floored && eos.IsConservedFlooringFailure()) {
+      HandleFailure(prim, cons, b, g3d);
+      solver_result.error = Error::CONS_FLOOR;
+      return solver_result;
+    }
+    q = tau/D;
+  }
+
   // Do the root solve.
   Real n, P, T, mu;
   bool result = root.FalsePosition(RootFunction, mul, muh, mu, tol,
@@ -536,6 +640,15 @@ SolverResult PrimitiveSolver<EOSPolicy, ErrorPolicy>::ConToPrim(Real prim[NPRIM]
   prim[PVZ] = Wv_u[2];
   for (int s = 0; s < n_species; s++) {
     prim[PYF + s] = Y[s];
+  }
+  // Dual-energy scheme, energy branch: the advected entropy follows the energy.
+  if constexpr (kDualEnergy) {
+    if (dual_energy && n_species == 2) {
+      Y[1] = eos.GetEntropyPerBaryon(n, T, Y);
+      prim[PYF + 1] = Y[1];
+      cons[CYD + 1] = D*Y[1];
+      solver_result.s_synced = true;
+    }
   }
 
   // If we floored the primitive variables, we should check

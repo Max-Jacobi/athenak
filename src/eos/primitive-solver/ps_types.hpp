@@ -27,5 +27,7 @@ enum SpatialMetricIndex{S11=0, S12=1, S13=2, S22=3, S23=4, S33=5, NSPMETRIC=6};
 
 class SupportsEntropy{};
 class SupportsChemicalPotentials{};
+// Marks a policy with TemperatureFromEntropy(n, s, Y) (s per baryon in kB).
+class SupportsTemperatureFromEntropy{};
 
 #endif  // EOS_PRIMITIVE_SOLVER_PS_TYPES_HPP_

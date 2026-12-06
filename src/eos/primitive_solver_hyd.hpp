@@ -127,6 +127,11 @@ class PrimitiveSolverHydro {
   MeshBlockPack* pmy_pack;
   unsigned int nerrs;
   unsigned int errcap;
+  // Dual-energy scheme: the next PrimToCons sets the entropy species from (n, T, Y).
+  // Consumed by DynGRMHDPS::PrimToConInit (initial data).
+  bool init_entropy = false;
+  // Dual-energy diagnostics, a handle to DynGRMHD::de_diag (set by DynGRMHDPS)
+  DvceArray5D<Real> de_diag;
 
   PrimitiveSolverHydro(std::string block, MeshBlockPack *pp, ParameterInput *pin) :
 //        pmy_pack(pp), ps{&eos} {
@@ -147,6 +152,26 @@ class PrimitiveSolverHydro {
 
     // Set maximum B^2/D
     ps.GetEOSMutable().SetMaximumMagnetization(pin->GetOrAddReal(block, "max_bsq", 1e6));
+
+    // Dual-energy scheme (see Primitive::PrimitiveSolver::dual_energy): species 1 is the
+    // entropy per baryon [kB].
+    ps.dual_energy = pin->GetOrAddBoolean(block, "dual_energy", false);
+    if (ps.dual_energy || ps.GetEOS().GetNSpecies() == 2) {
+      constexpr bool compose =
+          std::is_same_v<Primitive::EOSCompOSE<Primitive::NormalLogs>, EOSPolicy> ||
+          std::is_same_v<Primitive::EOSCompOSE<Primitive::NQTLogs>, EOSPolicy>;
+      if (!compose || !ps.dual_energy || ps.GetEOS().GetNSpecies() != 2) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "<" << block << "> dual_energy = true needs "
+                  << "dyn_eos = compose and nscalars = 2 (Yq, entropy per baryon), and "
+                  << "a compose table with nscalars = 2 needs dual_energy = true."
+                  << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
+      ps.rho_de = pin->GetOrAddReal(block, "rho_de", 1.0e-5);
+      ps.eta_de = pin->GetOrAddReal(block, "eta_de", 1.0e-2);
+      init_entropy = true;
+    }
 
     for (int n = 0; n < ps.GetEOS().GetNSpecies(); n++) {
       std::stringstream spec_name;
@@ -230,6 +255,7 @@ class PrimitiveSolverHydro {
     int &nmb = pmy_pack->nmb_thispack;
 
     Real mb = eos_.GetBaryonMass();
+    const bool init_s = init_entropy;
 
 
     par_for("pshyd_prim2cons", DevExeSpace(), 0, (nmb-1), kl, ku, jl, ju, il, iu,
@@ -270,6 +296,15 @@ class PrimitiveSolverHydro {
       prim_pt[PTM] = eos_.GetTemperatureFromP(prim_pt[PRH], prim_pt[PPR], &prim_pt[PYF]);
       bool floor = eos_.ApplyPrimitiveFloor(prim_pt[PRH], &prim_pt[PVX],
                                            prim_pt[PPR], prim_pt[PTM], &prim_pt[PYF]);
+      // nvcc: an extended lambda must not first-capture inside an if-constexpr block.
+      const bool init_here = init_s;
+      if constexpr (Primitive::PrimitiveSolver<EOSPolicy, ErrorPolicy>::kDualEnergy) {
+        if (init_here) {
+          prim_pt[PYF + 1] = eos_.GetEntropyPerBaryon(prim_pt[PRH], prim_pt[PTM],
+                                                      &prim_pt[PYF]);
+          prim(m, nhyd + 1, k, j, i) = prim_pt[PYF + 1];
+        }
+      }
 
       ps_.PrimToCon(prim_pt, cons_pt, b, g3d);
 
@@ -314,6 +349,8 @@ class PrimitiveSolverHydro {
     int &nscal = pmy_pack->pmhd->nscalars;
     int &nmb = pmy_pack->nmb_thispack;
     auto &fofc_ = pmy_pack->pmhd->fofc;
+    auto &de_diag_ = de_diag;
+    const bool de_ = ps.dual_energy;
 
     // Some problem-specific parameters
     auto &excise = pmy_pack->pcoord->coord_data.bh_excise;
@@ -432,7 +469,7 @@ class PrimitiveSolverHydro {
             for (int n = 0; n < nscal; n++) {
               // FIXME: Particle abundances should probably be set to a
               // default inside an excised region.
-              prim_pt[PYF + n] = cons_pt[CYD]/cons_pt[CDN];
+              prim_pt[PYF + n] = cons_pt[CYD + n]/cons_pt[CDN];
             }
             prim_pt[PPR] = eos_.GetPressure(prim_pt[PRH], texcise_, &prim_pt[PYF]);
             prim_pt[PTM] = texcise_;
@@ -520,6 +557,10 @@ class PrimitiveSolverHydro {
         }
 
         temperature(m,0,k,j,i) = prim_pt[PTM];
+        if (de_) {
+          de_diag_(m,0,k,j,i) = result.entropy_branch ? 1.0 : 0.0;
+          de_diag_(m,1,k,j,i) = result.de_excess;
+        }
 
         // If the conservative variables were floored or adjusted for consistency,
         // we need to copy the conserved variables, too.
@@ -558,6 +599,9 @@ class PrimitiveSolverHydro {
           for (int n = 0; n < nscal; n++) {
             cons(m, nhyd + n, k, j, i) = cons_pt[CYD + n]*sdetg;
           }
+        } else if (result.s_synced) {
+          // Dual-energy energy branch: only the entropy slot changed.
+          cons(m, nhyd + 1, k, j, i) = cons_pt[CYD + 1]*sdetg;
         }
       }
     }, Kokkos::Sum<int>(count_errs));
